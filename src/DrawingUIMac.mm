@@ -1,0 +1,730 @@
+#include "DrawingUI.h"
+
+#include "AppConfig.h"
+#include "CNN.h"
+#include "DatasetLoader.h"
+#include "FeatureMapExporter.h"
+#include "Preprocessing.h"
+#include "Trainer.h"
+#include "TrainingHistory.h"
+
+#import <Cocoa/Cocoa.h>
+#include <mach-o/dyld.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
+#include <thread>
+#include <string>
+
+namespace handwriting {
+namespace {
+
+constexpr int kCanvasPixels = 280;
+
+std::string project_file(const std::filesystem::path& relative) {
+    char executableBuffer[4096]{};
+    std::uint32_t executableSize = sizeof(executableBuffer);
+    std::filesystem::path executableStart;
+    if (_NSGetExecutablePath(executableBuffer, &executableSize) == 0) {
+        executableStart = std::filesystem::weakly_canonical(executableBuffer).parent_path();
+    }
+    std::filesystem::path starts[2] = {
+        std::filesystem::current_path(),
+        executableStart
+    };
+    for (const std::filesystem::path& start : starts) {
+        std::filesystem::path current = start;
+        for (int i = 0; i < 8; ++i) {
+            const std::filesystem::path candidate = current / relative;
+            if (std::filesystem::exists(candidate)) return candidate.lexically_normal().string();
+            if (std::filesystem::exists(current / "CMakeLists.txt") &&
+                std::filesystem::exists(current / "config")) {
+                return candidate.lexically_normal().string();
+            }
+            if (!current.has_parent_path()) break;
+            current = current.parent_path();
+        }
+    }
+    return (starts[1] / relative).lexically_normal().string();
+}
+
+Dataset* load_sources(const DatasetSource* sources, int count, int classes) {
+    if (!sources || count <= 0) return nullptr;
+    Dataset* combined = new Dataset(28, 28, classes);
+    try {
+        for (int i = 0; i < count; ++i) {
+            Dataset* part = load_idx_dataset(sources[i], classes);
+            combined->append(*part);
+            delete part;
+        }
+    } catch (...) {
+        delete combined;
+        throw;
+    }
+    return combined;
+}
+
+NSString* ns_string(const std::string& value) {
+    return [NSString stringWithUTF8String:value.c_str()];
+}
+
+}  // namespace
+}  // namespace handwriting
+
+using handwriting::kCanvasPixels;
+
+@class MacController;
+
+@interface LossGraphView : NSView
+@property(nonatomic, strong) NSMutableArray<NSNumber*>* trainingLosses;
+- (void)resetGraph;
+- (void)addTrainingLoss:(float)loss;
+@end
+
+@implementation LossGraphView
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _trainingLosses = [NSMutableArray array];
+        self.wantsLayer = YES;
+        self.layer.backgroundColor = NSColor.whiteColor.CGColor;
+        self.layer.borderColor = NSColor.lightGrayColor.CGColor;
+        self.layer.borderWidth = 1.0;
+    }
+    return self;
+}
+- (void)resetGraph {
+    [self.trainingLosses removeAllObjects];
+    [self setNeedsDisplayInRect:self.bounds];
+}
+- (void)addTrainingLoss:(float)loss {
+    [self.trainingLosses addObject:@(loss)];
+    [self setNeedsDisplayInRect:self.bounds];
+    [self displayIfNeeded];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    const NSRect bounds = self.bounds;
+
+    [[NSColor colorWithWhite:0.97 alpha:1.0] setFill];
+    NSRectFill(bounds);
+
+    NSDictionary* titleAttr = @{
+        NSFontAttributeName: [NSFont boldSystemFontOfSize:13],
+        NSForegroundColorAttributeName: NSColor.blackColor
+    };
+    NSDictionary* axisTitleAttr = @{
+        NSFontAttributeName: [NSFont boldSystemFontOfSize:11],
+        NSForegroundColorAttributeName: [NSColor colorWithWhite:0.25 alpha:1.0]
+    };
+    NSDictionary* axisAttr = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:10],
+        NSForegroundColorAttributeName: NSColor.darkGrayColor
+    };
+
+    [@"Epoch Bazlı Eğitim Loss Grafiği" drawAtPoint:NSMakePoint(16, bounds.size.height - 24)
+                                     withAttributes:titleAttr];
+
+    const NSUInteger count = self.trainingLosses.count;
+    if (count == 0) {
+        NSDictionary* emptyAttr = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:12],
+            NSForegroundColorAttributeName: NSColor.darkGrayColor
+        };
+        [@"İlk epoch tamamlandığında grafik burada oluşacak."
+            drawAtPoint:NSMakePoint(25, bounds.size.height / 2)
+          withAttributes:emptyAttr];
+        return;
+    }
+
+    const CGFloat left = 58, right = bounds.size.width - 20;
+    const CGFloat bottom = 42, top = bounds.size.height - 44;
+
+    // Y ekseni üst sınırı
+    float yMax = 0.01F;
+    for (NSNumber* v in self.trainingLosses) yMax = std::max(yMax, v.floatValue);
+    yMax *= 1.15F;
+
+    // Sağ üstte gösterge (Legend)
+    NSColor* barColor  = [NSColor colorWithRed:0.18 green:0.38 blue:0.85 alpha:0.88];
+    NSColor* barBorder = [NSColor colorWithRed:0.06 green:0.18 blue:0.65 alpha:1.0];
+    [barColor setFill];
+    NSRectFill(NSMakeRect(right - 210, bounds.size.height - 23, 12, 12));
+    [@"Mavi Sütun: Eğitim Loss" drawAtPoint:NSMakePoint(right - 192, bounds.size.height - 25)
+                            withAttributes:axisTitleAttr];
+
+    // Yatay ızgara + Y etiketleri
+    constexpr int kGridLines = 5;
+    for (int g = 0; g <= kGridLines; ++g) {
+        const float ratio = static_cast<float>(g) / kGridLines;
+        const CGFloat y = bottom + (top - bottom) * ratio;
+        [[NSColor colorWithWhite:0.84 alpha:1.0] setStroke];
+        NSBezierPath* grid = [NSBezierPath bezierPath];
+        [grid moveToPoint:NSMakePoint(left, y)];
+        [grid lineToPoint:NSMakePoint(right, y)];
+        const CGFloat dash[2] = {4.0, 3.0};
+        [grid setLineDash:dash count:2 phase:0];
+        [grid stroke];
+        NSString* label = [NSString stringWithFormat:@"%.3f", yMax * ratio];
+        [label drawAtPoint:NSMakePoint(6, y - 6) withAttributes:axisAttr];
+    }
+
+    // Eksen çerçevesi
+    [NSColor.darkGrayColor setStroke];
+    NSBezierPath* axes = [NSBezierPath bezierPath];
+    [axes moveToPoint:NSMakePoint(left, top)];
+    [axes lineToPoint:NSMakePoint(left, bottom)];
+    [axes lineToPoint:NSMakePoint(right, bottom)];
+    axes.lineWidth = 1.5;
+    [axes stroke];
+
+    // Eksen anlamları / başlıkları
+    [@"▲ Loss (Kayıp Değeri)" drawAtPoint:NSMakePoint(left - 24, top + 6)
+                             withAttributes:axisTitleAttr];
+    [@"Sütunlar: Epoch (Eğitim Turu) ▶" drawAtPoint:NSMakePoint((left + right) / 2.0 - 85, 4)
+                                      withAttributes:axisTitleAttr];
+
+    const CGFloat totalWidth = right - left;
+    const CGFloat groupWidth = totalWidth / static_cast<CGFloat>(count);
+    const CGFloat barMargin  = groupWidth * 0.12;
+    const CGFloat barWidth   = groupWidth - barMargin * 2.0;
+
+    for (NSUInteger i = 0; i < count; ++i) {
+        const float loss = self.trainingLosses[i].floatValue;
+        const CGFloat barH = (top - bottom) * std::clamp(loss / yMax, 0.0F, 1.0F);
+        const CGFloat barX = left + groupWidth * i + barMargin;
+        NSRect barRect = NSMakeRect(barX, bottom, barWidth, std::max(barH, 1.0));
+
+        [barColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:barRect xRadius:2 yRadius:2] fill];
+        [barBorder setStroke];
+        NSBezierPath* border = [NSBezierPath bezierPathWithRoundedRect:barRect xRadius:2 yRadius:2];
+        border.lineWidth = 0.6;
+        [border stroke];
+
+        // X ekseni epoch numarası
+        const int epochNum = static_cast<int>(i) + 1;
+        if (count <= 20 || epochNum % 5 == 0 || epochNum == 1) {
+            NSString* ep = [NSString stringWithFormat:@"%d", epochNum];
+            [ep drawAtPoint:NSMakePoint(barX + barWidth / 2.0 - 6, bottom - 18)
+             withAttributes:axisAttr];
+        }
+    }
+}
+@end
+
+@interface DrawingCanvasView : NSView {
+@public
+    std::uint8_t pixels[kCanvasPixels * kCanvasPixels];
+}
+- (void)clearCanvas;
+@end
+
+@implementation DrawingCanvasView
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        std::memset(pixels, 0, sizeof(pixels));
+        self.wantsLayer = YES;
+        self.layer.borderColor = NSColor.grayColor.CGColor;
+        self.layer.borderWidth = 1.0;
+    }
+    return self;
+}
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)clearCanvas {
+    std::memset(pixels, 0, sizeof(pixels));
+    [self setNeedsDisplay:YES];
+}
+- (void)paintAt:(NSPoint)point {
+    const CGFloat scaleX = kCanvasPixels / self.bounds.size.width;
+    const CGFloat scaleY = kCanvasPixels / self.bounds.size.height;
+    const int cx = static_cast<int>(point.x * scaleX);
+    // macOS NSView: y=0 altta; piksel dizimizde y=0 üstte (MNIST gibi).
+    // Dikey ekseni tersine çeviriyoruz.
+    const int cy = kCanvasPixels - 1 - static_cast<int>(point.y * scaleY);
+    constexpr int radius = 9;
+    for (int dy = -radius; dy <= radius; ++dy) {
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const float distance = std::sqrt(static_cast<float>(dx * dx + dy * dy));
+            if (distance > radius) continue;
+            const int x = cx + dx, y = cy + dy;
+            if (x < 0 || x >= kCanvasPixels || y < 0 || y >= kCanvasPixels) continue;
+            const int value = static_cast<int>(100 + 155 * (1.0F - distance / (radius + 1.0F)));
+            std::uint8_t& pixel = pixels[y * kCanvasPixels + x];
+            pixel = static_cast<std::uint8_t>(std::max<int>(pixel, value));
+        }
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDown:(NSEvent*)event {
+    [self paintAt:[self convertPoint:event.locationInWindow fromView:nil]];
+}
+- (void)mouseDragged:(NSEvent*)event {
+    [self paintAt:[self convertPoint:event.locationInWindow fromView:nil]];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    [NSColor.blackColor setFill];
+    NSRectFill(self.bounds);
+    const CGFloat sx = self.bounds.size.width / kCanvasPixels;
+    const CGFloat sy = self.bounds.size.height / kCanvasPixels;
+    for (int y = 0; y < kCanvasPixels; ++y) {
+        for (int x = 0; x < kCanvasPixels; ++x) {
+            const std::uint8_t value = pixels[y * kCanvasPixels + x];
+            if (value == 0) continue;
+            [[NSColor colorWithWhite:value / 255.0 alpha:1.0] setFill];
+            // piksel y=0 üstte; ekranda (kCanvasPixels-1-y)*sy == altta ters render.
+            const CGFloat screen_y = (kCanvasPixels - 1 - y) * sy;
+            NSRectFill(NSMakeRect(x * sx, screen_y, std::max<CGFloat>(sx, 1.0),
+                                  std::max<CGFloat>(sy, 1.0)));
+        }
+    }
+}
+@end
+
+@interface FeatureMapWindowController : NSWindowController
+- (void)showMapsFromDirectory:(NSString*)directory;
+@end
+
+@implementation FeatureMapWindowController {
+    NSImageView* _views[3];
+    NSTextField* _detail;
+}
+- (instancetype)init {
+    NSWindow* window = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(120, 120, 1180, 650)
+                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                            NSWindowStyleMaskResizable
+                    backing:NSBackingStoreBuffered defer:NO];
+    self = [super initWithWindow:window];
+    if (self) {
+        window.title = @"Convolution Katmanı Çıktıları — Ortak Feature Extractor";
+        NSView* content = window.contentView;
+        NSArray<NSString*>* titles = @[@"CONV1 + RELU", @"CONV2 + RELU", @"CONV3 + RELU"];
+        for (int i = 0; i < 3; ++i) {
+            const CGFloat x = 20 + i * 385;
+            NSTextField* title = [NSTextField labelWithString:titles[i]];
+            title.font = [NSFont boldSystemFontOfSize:18];
+            title.alignment = NSTextAlignmentCenter;
+            title.frame = NSMakeRect(x, 600, 365, 28);
+            [content addSubview:title];
+            _views[i] = [[NSImageView alloc] initWithFrame:NSMakeRect(x, 75, 365, 515)];
+            _views[i].imageScaling = NSImageScaleProportionallyUpOrDown;
+            _views[i].wantsLayer = YES;
+            _views[i].layer.backgroundColor = NSColor.blackColor.CGColor;
+            _views[i].layer.borderColor = NSColor.grayColor.CGColor;
+            _views[i].layer.borderWidth = 1.0;
+            [content addSubview:_views[i]];
+        }
+        _detail = [NSTextField labelWithString:
+            @"Her kutucuk bir filtrenin ReLU sonrası aktivasyon haritasıdır. Beyaz bölgeler güçlü aktivasyonu gösterir."];
+        _detail.frame = NSMakeRect(24, 25, 1130, 28);
+        _detail.alignment = NSTextAlignmentCenter;
+        [content addSubview:_detail];
+    }
+    return self;
+}
+- (void)showMapsFromDirectory:(NSString*)directory {
+    for (int i = 0; i < 3; ++i) {
+        NSString* filename = [NSString stringWithFormat:@"last_prediction_conv%d.bmp", i + 1];
+        NSString* path = [directory stringByAppendingPathComponent:filename];
+        _views[i].image = [[NSImage alloc] initWithContentsOfFile:path];
+    }
+    [self showWindow:nil];
+    [self.window makeKeyAndOrderFront:nil];
+}
+@end
+
+struct MacTrainingContext {
+    __unsafe_unretained MacController* controller;
+    int totalEpochs;
+};
+
+@interface MacController : NSObject <NSApplicationDelegate>
+- (void)receiveEpoch:(const handwriting::EpochReport&)report total:(int)total;
+- (void)loadHistoryForModelPath:(NSString*)modelPath;
+@end
+
+@implementation MacController {
+    NSWindow* _window;
+    NSTextField* _configField;
+    NSTextField* _modelField;
+    NSTextField* _statusLabel;
+    NSTextField* _predictionLabel;
+    NSTextView* _logView;
+    NSProgressIndicator* _progress;
+    NSPopUpButton* _modePopup;
+    NSButton* _trainButton;
+    NSButton* _stopButton;
+    DrawingCanvasView* _canvas;
+    LossGraphView* _lossGraph;
+    FeatureMapWindowController* _featureWindow;
+    handwriting::CNN* _model;
+    std::string* _classNames;
+    int _classCount;
+    std::string _preprocessing;
+    std::atomic<bool> _cancelRequested;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _model = nullptr;
+        _classNames = nullptr;
+        _classCount = 0;
+        _cancelRequested.store(false);
+        _featureWindow = [[FeatureMapWindowController alloc] init];
+    }
+    return self;
+}
+- (void)dealloc {
+    delete _model;
+    delete[] _classNames;
+}
+- (NSTextField*)label:(NSString*)text frame:(NSRect)frame {
+    NSTextField* label = [NSTextField labelWithString:text];
+    label.frame = frame;
+    return label;
+}
+- (NSButton*)button:(NSString*)title frame:(NSRect)frame action:(SEL)action {
+    NSButton* button = [NSButton buttonWithTitle:title target:self action:action];
+    button.frame = frame;
+    button.bezelStyle = NSBezelStyleRounded;
+    return button;
+}
+- (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    _window = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(80, 60, 1180, 820)
+                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                    backing:NSBackingStoreBuffered defer:NO];
+    _window.title = @"CNN El Yazısı — Eğitim, Tahmin ve Feature Map";
+    NSView* content = _window.contentView;
+
+    [content addSubview:[self label:@"Config:" frame:NSMakeRect(20, 776, 60, 24)]];
+    _configField = [[NSTextField alloc] initWithFrame:NSMakeRect(82, 772, 875, 28)];
+    _configField.stringValue = handwriting::ns_string(handwriting::project_file(
+        "config/mnist_emnist_shared_heads.ini"));
+    [content addSubview:_configField];
+    [content addSubview:[self button:@"Seç…" frame:NSMakeRect(970, 771, 90, 30)
+                                action:@selector(selectConfig:)]];
+
+    [content addSubview:[self label:@"Model:" frame:NSMakeRect(20, 738, 60, 24)]];
+    _modelField = [[NSTextField alloc] initWithFrame:NSMakeRect(82, 734, 875, 28)];
+    _modelField.stringValue = handwriting::ns_string(handwriting::project_file(
+        "handwriting_shared_heads.model"));
+    [content addSubview:_modelField];
+    [content addSubview:[self button:@"Yükle" frame:NSMakeRect(970, 733, 90, 30)
+                                action:@selector(loadModelAction:)]];
+
+    _trainButton = [self button:@"Eğitimi Başlat" frame:NSMakeRect(20, 686, 150, 36)
+                         action:@selector(startTraining:)];
+    [content addSubview:_trainButton];
+    _stopButton = [self button:@"Eğitimi Durdur" frame:NSMakeRect(180, 686, 150, 36)
+                        action:@selector(stopTraining:)];
+    _stopButton.enabled = NO;
+    [content addSubview:_stopButton];
+    [content addSubview:[self button:@"Temizle" frame:NSMakeRect(340, 686, 105, 36)
+                                action:@selector(clearCanvas:)]];
+    [content addSubview:[self button:@"Tahmin Et" frame:NSMakeRect(455, 686, 115, 36)
+                                action:@selector(predict:)]];
+    _modePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(580, 687, 210, 34)];
+    [_modePopup addItemsWithTitles:@[@"Rakam (0–9)", @"Harf (A–Z / a–z)"]];
+    [content addSubview:_modePopup];
+    _statusLabel = [self label:@"Durum: Hazır" frame:NSMakeRect(805, 690, 350, 25)];
+    [content addSubview:_statusLabel];
+
+    _progress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 655, 1135, 18)];
+    _progress.indeterminate = NO;
+    _progress.minValue = 0; _progress.maxValue = 100;
+    [content addSubview:_progress];
+
+    [content addSubview:[self label:@"Çizim alanı" frame:NSMakeRect(20, 620, 150, 24)]];
+    _canvas = [[DrawingCanvasView alloc] initWithFrame:NSMakeRect(20, 325, 290, 290)];
+    [content addSubview:_canvas];
+    _predictionLabel = [self label:@"Model eğitildikten veya yüklendikten sonra tahmin yapabilirsiniz."
+                                  frame:NSMakeRect(20, 220, 290, 100)];
+    _predictionLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    _predictionLabel.maximumNumberOfLines = 6;
+    [content addSubview:_predictionLabel];
+
+    _lossGraph = [[LossGraphView alloc] initWithFrame:NSMakeRect(330, 385, 825, 230)];
+    [content addSubview:_lossGraph];
+    NSScrollView* logScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(330, 35, 825, 330)];
+    logScroll.hasVerticalScroller = YES;
+    logScroll.borderType = NSBezelBorder;
+    _logView = [[NSTextView alloc] initWithFrame:logScroll.bounds];
+    _logView.editable = NO;
+    _logView.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+    _logView.textColor = NSColor.whiteColor;
+    _logView.backgroundColor = [NSColor colorWithWhite:0.08 alpha:1.0];
+    logScroll.documentView = _logView;
+    [content addSubview:logScroll];
+    [content addSubview:[self label:@"Eğitim günlüğü" frame:NSMakeRect(330, 365, 180, 20)]];
+
+    [_window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    if (std::filesystem::exists(_modelField.stringValue.UTF8String)) [self loadModelAction:nil];
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender { return YES; }
+- (void)appendLog:(NSString*)text {
+    NSString* line = [text stringByAppendingString:@"\n"];
+    NSDictionary* attributes = @{
+        NSForegroundColorAttributeName: NSColor.whiteColor,
+        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:12
+                                                       weight:NSFontWeightRegular]
+    };
+    [_logView.textStorage appendAttributedString:
+        [[NSAttributedString alloc] initWithString:line attributes:attributes]];
+    [_logView scrollRangeToVisible:NSMakeRange(_logView.string.length, 0)];
+}
+- (void)setBusy:(BOOL)busy {
+    _trainButton.enabled = !busy;
+    _stopButton.enabled = busy;
+    _configField.enabled = !busy;
+}
+- (void)selectConfig:(id)sender {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    if ([panel runModal] == NSModalResponseOK) _configField.stringValue = panel.URL.path;
+}
+- (BOOL)loadModelAtPath:(NSString*)path error:(NSString**)errorText {
+    handwriting::CNN* replacement = nullptr;
+    std::string* names = nullptr;
+    int count = 0;
+    std::string preprocessing;
+    try {
+        replacement = handwriting::CNN::load(path.UTF8String, names, count, preprocessing);
+        delete _model; delete[] _classNames;
+        _model = replacement; _classNames = names; _classCount = count;
+        _preprocessing = preprocessing;
+        _modelField.stringValue = path;
+        _statusLabel.stringValue = @"Durum: Model yüklendi";
+        [self appendLog:[@"Model yüklendi: " stringByAppendingString:path]];
+        [self loadHistoryForModelPath:path];
+        return YES;
+    } catch (const std::exception& error) {
+        delete replacement; delete[] names;
+        if (errorText) *errorText = handwriting::ns_string(error.what());
+        return NO;
+    }
+}
+- (void)loadHistoryForModelPath:(NSString*)modelPath {
+    const std::string historyPath =
+        handwriting::history_path_for_model(modelPath.UTF8String);
+    if (!std::filesystem::exists(historyPath)) return;
+    handwriting::EpochReport* reports = nullptr;
+    int count = 0;
+    try {
+        reports = handwriting::load_training_history(historyPath, count);
+        [_lossGraph resetGraph];
+        for (int i = 0; i < count; ++i) {
+            [_lossGraph addTrainingLoss:reports[i].training_loss];
+        }
+        _progress.doubleValue = 100;
+        [self appendLog:[@"Eğitim geçmişi yüklendi: "
+            stringByAppendingString:handwriting::ns_string(historyPath)]];
+        delete[] reports;
+    } catch (const std::exception& error) {
+        delete[] reports;
+        [self appendLog:[@"Eğitim geçmişi okunamadı: "
+            stringByAppendingString:handwriting::ns_string(error.what())]];
+    }
+}
+- (void)loadModelAction:(id)sender {
+    NSString* error = nil;
+    if (![self loadModelAtPath:_modelField.stringValue error:&error]) {
+        _statusLabel.stringValue = [@"Model hatası: "
+            stringByAppendingString:(error ? error : @"Bilinmeyen hata")];
+    }
+}
+- (void)clearCanvas:(id)sender { [_canvas clearCanvas]; }
+- (void)stopTraining:(id)sender {
+    _cancelRequested.store(true);
+    _stopButton.enabled = NO;
+    _statusLabel.stringValue = @"Durum: Eğitim durduruluyor…";
+}
+- (void)startTraining:(id)sender {
+    [self setBusy:YES];
+    [_lossGraph resetGraph];
+    _logView.string = @"";
+    _progress.doubleValue = 0;
+    _cancelRequested.store(false);
+    const std::string configPath = _configField.stringValue.UTF8String;
+    __weak MacController* weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        MacController* strongSelf = weakSelf;
+        if (!strongSelf) return;
+        handwriting::AppConfig* config = nullptr;
+        handwriting::Dataset* all = nullptr;
+        handwriting::Dataset* training = nullptr;
+        handwriting::Dataset* validation = nullptr;
+        handwriting::Dataset* test = nullptr;
+        handwriting::CNN* model = nullptr;
+        std::string* names = nullptr;
+        handwriting::EpochReport* reports = nullptr;
+        try {
+            config = handwriting::load_config(configPath);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [strongSelf appendLog:@"Veriler yükleniyor ve %80/%10/%10 ayrılıyor…"];
+                strongSelf->_statusLabel.stringValue = @"Durum: Veri hazırlanıyor…";
+            });
+            all = handwriting::load_sources(config->training_sources,
+                                             config->training_source_count,
+                                             config->architecture.output_classes);
+            handwriting::split_dataset_three_way(*all, config->validation_ratio,
+                config->test_ratio, config->training.shuffle_seed,
+                training, validation, test);
+            delete all; all = nullptr;
+            names = handwriting::load_class_names(config->class_names_path,
+                                                   config->architecture.output_classes);
+            model = new handwriting::CNN(config->architecture, config->training.shuffle_seed);
+            std::ostringstream split;
+            split << "Train=" << training->size() << " | Validation=" << validation->size()
+                  << " | Test=" << test->size() << " | CPU thread="
+                  << (config->training.cpu_threads == 0
+                          ? static_cast<int>(std::thread::hardware_concurrency())
+                          : config->training.cpu_threads);
+            const std::string splitText = split.str();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [strongSelf appendLog:handwriting::ns_string(splitText)];
+                strongSelf->_statusLabel.stringValue = @"Durum: Eğitim başladı";
+            });
+            MacTrainingContext context{strongSelf, config->training.epochs};
+            int reportCount = 0;
+            reports = handwriting::Trainer::train(*model, *training, validation,
+                config->training, reportCount,
+                [](const handwriting::EpochReport& report, void* raw) {
+                    MacTrainingContext* context = static_cast<MacTrainingContext*>(raw);
+                    [context->controller receiveEpoch:report total:context->totalEpochs];
+                }, &context, nullptr, nullptr, &strongSelf->_cancelRequested);
+            model->save(config->model_path, names, config->architecture.output_classes,
+                "28x28 grayscale [0,1]; CPU shared trunk multi-head; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
+            handwriting::save_training_history(config->history_path, reports, reportCount);
+            handwriting::Metrics* metrics = handwriting::Trainer::evaluate(*model, *test);
+            std::ostringstream result;
+            result << std::fixed << std::setprecision(6)
+                   << "Test loss=" << metrics->loss << " | Test doğruluk="
+                   << std::setprecision(2) << metrics->accuracy << '%';
+            const std::string resultText = result.str();
+            const std::string modelPath = config->model_path;
+            delete metrics;
+            delete[] reports; reports = nullptr;
+            delete model; model = nullptr;
+            delete[] names; names = nullptr;
+            delete training; training = nullptr;
+            delete validation; validation = nullptr;
+            delete test; test = nullptr;
+            delete config; config = nullptr;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [strongSelf appendLog:handwriting::ns_string(resultText)];
+                strongSelf->_progress.doubleValue = 100;
+                [strongSelf setBusy:NO];
+                NSString* loadError = nil;
+                [strongSelf loadModelAtPath:handwriting::ns_string(modelPath) error:&loadError];
+                strongSelf->_statusLabel.stringValue = @"Durum: Eğitim tamamlandı";
+            });
+        } catch (const std::exception& error) {
+            const std::string message = error.what();
+            delete[] reports; delete model; delete[] names;
+            delete all; delete training; delete validation; delete test; delete config;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [strongSelf setBusy:NO];
+                strongSelf->_statusLabel.stringValue = strongSelf->_cancelRequested.load()
+                    ? @"Durum: Eğitim durduruldu"
+                    : [@"Hata: " stringByAppendingString:handwriting::ns_string(message)];
+                [strongSelf appendLog:strongSelf->_statusLabel.stringValue];
+            });
+        }
+    });
+}
+- (void)receiveEpoch:(const handwriting::EpochReport&)report total:(int)total {
+    const handwriting::EpochReport copy = report;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_lossGraph addTrainingLoss:copy.training_loss];
+        self->_progress.doubleValue = 100.0 * copy.epoch / total;
+        NSString* text = [NSString stringWithFormat:
+            @"Epoch %d/%d | train loss=%.6f, doğruluk=%.2f%% | val loss=%.6f, doğruluk=%.2f%%",
+            copy.epoch, total, copy.training_loss, copy.training_accuracy,
+            copy.validation_loss, copy.validation_accuracy];
+        self->_statusLabel.stringValue = text;
+        [self appendLog:text];
+    });
+}
+- (void)predict:(id)sender {
+    if (!_model) {
+        _predictionLabel.stringValue = @"Önce modeli eğitin veya yükleyin.";
+        return;
+    }
+    try {
+        float* input = handwriting::preprocess_canvas(_canvas->pixels,
+                                                       kCanvasPixels, kCanvasPixels);
+        const float* probabilities = _model->forward(input);
+        delete[] input;
+        const bool letters = _modePopup.indexOfSelectedItem == 1;
+        int begin = 0, end = _classCount;
+        if (_classCount == 36) { begin = letters ? 10 : 0; end = letters ? 36 : 10; }
+        else if (_classCount == 26) { begin = 0; end = 26; }
+        else if (_classCount == 10) { begin = 0; end = 10; }
+
+        // Top-3 tahminleri bul (tekrarsız sıralama)
+        const int range = end - begin;
+        int top[3] = {-1, -1, -1};
+        for (int slot = 0; slot < 3 && slot < range; ++slot) {
+            for (int i = begin; i < end; ++i) {
+                bool already_used = false;
+                for (int s = 0; s < slot; ++s) { if (top[s] == i) { already_used = true; break; } }
+                if (already_used) continue;
+                if (top[slot] == -1 || probabilities[i] > probabilities[top[slot]]) top[slot] = i;
+            }
+        }
+
+        auto className = [&](int idx) -> std::string {
+            std::string name = _classNames[idx];
+            if (letters && name.size() == 1) {
+                name += '/'; name += static_cast<char>(std::tolower(name[0]));
+            }
+            return name;
+        };
+
+        NSMutableString* result = [NSMutableString string];
+        for (int slot = 0; slot < 3; ++slot) {
+            if (top[slot] < 0) break;
+            std::string name = className(top[slot]);
+            [result appendFormat:@"%d. %s (%.2f%%)\n",
+                slot + 1, name.c_str(), probabilities[top[slot]] * 100.0F];
+        }
+        // Son \n'i kaldır
+        if (result.length > 0) [result deleteCharactersInRange:NSMakeRange(result.length - 1, 1)];
+        _predictionLabel.stringValue = result;
+
+        const std::string directory = handwriting::project_file("feature_maps/shared");
+        handwriting::FeatureMapExporter::export_all(*_model, directory, "last_prediction");
+        [_featureWindow showMapsFromDirectory:handwriting::ns_string(directory)];
+        [self appendLog:[@"Feature map penceresi açıldı: "
+                            stringByAppendingString:handwriting::ns_string(directory)]];
+    } catch (const std::exception& error) {
+        _predictionLabel.stringValue = [@"Tahmin hatası: "
+            stringByAppendingString:handwriting::ns_string(error.what())];
+    }
+}
+@end
+
+namespace handwriting {
+
+int run_drawing_ui(const std::string&) {
+    @autoreleasepool {
+        NSApplication* app = [NSApplication sharedApplication];
+        app.activationPolicy = NSApplicationActivationPolicyRegular;
+        MacController* controller = [[MacController alloc] init];
+        app.delegate = controller;
+        [app run];
+    }
+    return 0;
+}
+
+}  // namespace handwriting
