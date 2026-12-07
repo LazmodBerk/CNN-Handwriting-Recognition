@@ -1,0 +1,41 @@
+# Build products
+/build/
+/build-*/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+*.o
+*.obj
+*.exe
+*.app/
+*.dSYM/
+*.pdb
+
+# Local environments and caches
+/tmp/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+__MACOSX/
+.env
+.env.*
+!.env.example
+
+# Raw datasets; keep dataset documentation and label mapping
+/data/*
+!/data/SOURCES.md
+!/data/emnist/
+/data/emnist/*
+!/data/emnist/gzip/
+/data/emnist/gzip/*
+!/data/emnist/gzip/emnist-letters-mapping.txt
+
+# Generated artifacts; retain the supplied demo model and training history
+/output/
+/feature_maps/
+*.model
+!handwriting_shared_heads.model
+*_history.csv
+!handwriting_shared_heads_history.csv
