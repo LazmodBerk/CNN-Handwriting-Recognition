@@ -12,20 +12,20 @@ public:
     MaxPoolingLayer(const MaxPoolingLayer&) = delete;
     MaxPoolingLayer& operator=(const MaxPoolingLayer&) = delete;
 
-    const float* forward(const float* girdi, const TensorShape& girdi_boyutu);
-    float* backward(const float* cikti_gradyani);
+    const float* forward(const float* input, const TensorShape& input_shape);
+    float* backward(const float* output_gradient);
 
-    const TensorShape& cikti_boyutu() const { return cikti_boyutu_; }
-    int output_count() const { return static_cast<int>(cikti_boyutu_.elements()); }
+    const TensorShape& output_shape() const { return output_shape_; }
+    int output_count() const { return static_cast<int>(output_shape_.elements()); }
 
 private:
-    int havuz_boyutu_;
-    int adim_;
-    TensorShape girdi_boyutu_;
-    TensorShape cikti_boyutu_;
-    float* ciktilar_;
-    int* maksimum_indeksleri_;
-    float* girdi_gradyanlari_;
+    int pool_size_;
+    int stride_;
+    TensorShape input_shape_;
+    TensorShape output_shape_;
+    float* output_;
+    int* maximum_indices_;
+    float* input_gradient_;
 
     void release_buffers();
 };

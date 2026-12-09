@@ -9,128 +9,128 @@
 
 namespace handwriting {
 
-FullyConnectedLayer::FullyConnectedLayer(int girdi_sayisi, int cikti_sayisi,
-                                         bool relu_kullan, std::mt19937& uretec)
-    : girdi_sayisi_(girdi_sayisi), cikti_sayisi_(cikti_sayisi), relu_kullan_(relu_kullan),
-      agirliklar_(nullptr), biaslar_(nullptr), agirlik_gradyanlari_(nullptr),
-      bias_gradyanlari_(nullptr), girdi_bellegi_(nullptr), ciktilar_(nullptr),
-      girdi_gradyanlari_(nullptr) {
-    if (girdi_sayisi <= 0 || cikti_sayisi <= 0) {
+FullyConnectedLayer::FullyConnectedLayer(int input_size, int output_size,
+                                         bool use_relu, std::mt19937& generator)
+    : input_size_(input_size), output_size_(output_size), use_relu_(use_relu),
+      weights_(nullptr), biases_(nullptr), weight_gradients_(nullptr),
+      bias_gradients_(nullptr), input_cache_(nullptr), output_(nullptr),
+      input_gradient_(nullptr) {
+    if (input_size <= 0 || output_size <= 0) {
         throw std::invalid_argument("FC boyutu gecersiz");
     }
-    agirliklar_ = new float[weight_count()];
-    biaslar_ = new float[cikti_sayisi_]();
-    agirlik_gradyanlari_ = new float[weight_count()]();
-    bias_gradyanlari_ = new float[cikti_sayisi_]();
-    girdi_bellegi_ = new float[girdi_sayisi_];
-    ciktilar_ = new float[cikti_sayisi_];
-    girdi_gradyanlari_ = new float[girdi_sayisi_];
+    weights_ = new float[weight_count()];
+    biases_ = new float[output_size_]();
+    weight_gradients_ = new float[weight_count()]();
+    bias_gradients_ = new float[output_size_]();
+    input_cache_ = new float[input_size_];
+    output_ = new float[output_size_];
+    input_gradient_ = new float[input_size_];
 
-    const float standart_sapma = std::sqrt(2.0F / (girdi_sayisi_));
-    std::normal_distribution<float> dagilim(0.0F, standart_sapma);
+    const float standard_deviation = std::sqrt(2.0F / (input_size_));
+    std::normal_distribution<float> distribution(0.0F, standard_deviation);
     for (int i = 0; i < weight_count(); i++) {
-        agirliklar_[i] = dagilim(uretec);
+        weights_[i] = distribution(generator);
     }
 }
 
 FullyConnectedLayer::~FullyConnectedLayer() {
-    delete[] agirliklar_;
-    delete[] biaslar_;
-    delete[] agirlik_gradyanlari_;
-    delete[] bias_gradyanlari_;
-    delete[] girdi_bellegi_;
-    delete[] ciktilar_;
-    delete[] girdi_gradyanlari_;
+    delete[] weights_;
+    delete[] biases_;
+    delete[] weight_gradients_;
+    delete[] bias_gradients_;
+    delete[] input_cache_;
+    delete[] output_;
+    delete[] input_gradient_;
 }
 
-const float* FullyConnectedLayer::forward(const float* girdi) {
-    if (!girdi) {
+const float* FullyConnectedLayer::forward(const float* input) {
+    if (!input) {
         throw std::invalid_argument("FC girdisi null");
     }
-    std::memcpy(girdi_bellegi_, girdi, sizeof(float) * girdi_sayisi_);
+    std::memcpy(input_cache_, input, sizeof(float) * input_size_);
     // Her cikis noronu icin bias ile basla, tum girdileri topla.
-    for (int cikti_noronu = 0; cikti_noronu < cikti_sayisi_; cikti_noronu++) {
-        float toplam = biaslar_[cikti_noronu];
-        const std::size_t satir_indeksi = std::size_t(cikti_noronu) * girdi_sayisi_;
-        for (int i = 0; i < girdi_sayisi_; i++) {
-            toplam += agirliklar_[satir_indeksi + i] * girdi_bellegi_[i];
+    for (int output_neuron = 0; output_neuron < output_size_; output_neuron++) {
+        float sum = biases_[output_neuron];
+        const std::size_t row_offset = std::size_t(output_neuron) * input_size_;
+        for (int i = 0; i < input_size_; i++) {
+            sum += weights_[row_offset + i] * input_cache_[i];
         }
-        if (relu_kullan_ && toplam < 0.0F) {
-            toplam = 0.0F;
+        if (use_relu_ && sum < 0.0F) {
+            sum = 0.0F;
         }
-        ciktilar_[cikti_noronu] = toplam;
+        output_[output_neuron] = sum;
     }
-    return ciktilar_;
+    return output_;
 }
 
-float* FullyConnectedLayer::backward(const float* cikti_gradyani) {
-    if (!cikti_gradyani) {
+float* FullyConnectedLayer::backward(const float* output_gradient) {
+    if (!output_gradient) {
         throw std::invalid_argument("FC gradient null");
     }
-    std::fill(girdi_gradyanlari_, girdi_gradyanlari_ + girdi_sayisi_, 0.0F);
-    for (int cikti_noronu = 0; cikti_noronu < cikti_sayisi_; cikti_noronu++) {
-        float delta = cikti_gradyani[cikti_noronu];
-        if (relu_kullan_ && ciktilar_[cikti_noronu] <= 0.0F) {
+    std::fill(input_gradient_, input_gradient_ + input_size_, 0.0F);
+    for (int output_neuron = 0; output_neuron < output_size_; output_neuron++) {
+        float delta = output_gradient[output_neuron];
+        if (use_relu_ && output_[output_neuron] <= 0.0F) {
             delta = 0.0F;
         }
-        bias_gradyanlari_[cikti_noronu] += delta;
-        const std::size_t satir_indeksi = static_cast<std::size_t>(cikti_noronu) * girdi_sayisi_;
-        for (int i = 0; i < girdi_sayisi_; i++) {
-            agirlik_gradyanlari_[satir_indeksi + i] += delta * girdi_bellegi_[i];
-            girdi_gradyanlari_[i] += delta * agirliklar_[satir_indeksi + i];
+        bias_gradients_[output_neuron] += delta;
+        const std::size_t row_offset = static_cast<std::size_t>(output_neuron) * input_size_;
+        for (int i = 0; i < input_size_; i++) {
+            weight_gradients_[row_offset + i] += delta * input_cache_[i];
+            input_gradient_[i] += delta * weights_[row_offset + i];
         }
     }
-    return girdi_gradyanlari_;
+    return input_gradient_;
 }
 
 void FullyConnectedLayer::zero_grad() {
-    std::fill(agirlik_gradyanlari_, agirlik_gradyanlari_ + weight_count(), 0.0F);
-    std::fill(bias_gradyanlari_, bias_gradyanlari_ + cikti_sayisi_, 0.0F);
+    std::fill(weight_gradients_, weight_gradients_ + weight_count(), 0.0F);
+    std::fill(bias_gradients_, bias_gradients_ + output_size_, 0.0F);
 }
 
-void FullyConnectedLayer::step(float ogrenme_orani, int grup_boyutu) {
-    if (grup_boyutu <= 0) {
+void FullyConnectedLayer::step(float learning_rate, int batch_size) {
+    if (batch_size <= 0) {
         throw std::invalid_argument("Batch size sifirdan buyuk olmali");
     }
-    const float olcek = ogrenme_orani / (grup_boyutu);
+    const float scale = learning_rate / (batch_size);
     for (int i = 0; i < weight_count(); i++) {
-        agirliklar_[i] -= olcek * agirlik_gradyanlari_[i];
+        weights_[i] -= scale * weight_gradients_[i];
     }
-    for (int i = 0; i < cikti_sayisi_; i++) {
-        biaslar_[i] -= olcek * bias_gradyanlari_[i];
+    for (int i = 0; i < output_size_; i++) {
+        biases_[i] -= scale * bias_gradients_[i];
     }
 }
 
-void FullyConnectedLayer::copy_parameters_from(const FullyConnectedLayer& diger) {
-    if (girdi_sayisi_ != diger.girdi_sayisi_ || cikti_sayisi_ != diger.cikti_sayisi_ ||
-        relu_kullan_ != diger.relu_kullan_) {
+void FullyConnectedLayer::copy_parameters_from(const FullyConnectedLayer& other) {
+    if (input_size_ != other.input_size_ || output_size_ != other.output_size_ ||
+        use_relu_ != other.use_relu_) {
         throw std::invalid_argument("FC parametre boyutlari uyusmuyor");
     }
-    std::copy(diger.agirliklar_, diger.agirliklar_ + weight_count(), agirliklar_);
-    std::copy(diger.biaslar_, diger.biaslar_ + cikti_sayisi_, biaslar_);
+    std::copy(other.weights_, other.weights_ + weight_count(), weights_);
+    std::copy(other.biases_, other.biases_ + output_size_, biases_);
 }
 
-void FullyConnectedLayer::add_gradients_from(const FullyConnectedLayer& diger) {
-    if (girdi_sayisi_ != diger.girdi_sayisi_ || cikti_sayisi_ != diger.cikti_sayisi_) {
+void FullyConnectedLayer::add_gradients_from(const FullyConnectedLayer& other) {
+    if (input_size_ != other.input_size_ || output_size_ != other.output_size_) {
         throw std::invalid_argument("FC gradient boyutlari uyusmuyor");
     }
     for (int i = 0; i < weight_count(); i++) {
-        agirlik_gradyanlari_[i] += diger.agirlik_gradyanlari_[i];
+        weight_gradients_[i] += other.weight_gradients_[i];
     }
-    for (int i = 0; i < cikti_sayisi_; i++) {
-        bias_gradyanlari_[i] += diger.bias_gradyanlari_[i];
+    for (int i = 0; i < output_size_; i++) {
+        bias_gradients_[i] += other.bias_gradients_[i];
     }
 }
 
-void FullyConnectedLayer::write(std::ostream& dosya_akisi) const {
-    dosya_akisi.write(reinterpret_cast<const char*>(agirliklar_), sizeof(float) * weight_count());
-    dosya_akisi.write(reinterpret_cast<const char*>(biaslar_), sizeof(float) * cikti_sayisi_);
+void FullyConnectedLayer::write(std::ostream& stream) const {
+    stream.write(reinterpret_cast<const char*>(weights_), sizeof(float) * weight_count());
+    stream.write(reinterpret_cast<const char*>(biases_), sizeof(float) * output_size_);
 }
 
-void FullyConnectedLayer::read(std::istream& dosya_akisi) {
-    dosya_akisi.read(reinterpret_cast<char*>(agirliklar_), sizeof(float) * weight_count());
-    dosya_akisi.read(reinterpret_cast<char*>(biaslar_), sizeof(float) * cikti_sayisi_);
-    if (!dosya_akisi) {
+void FullyConnectedLayer::read(std::istream& stream) {
+    stream.read(reinterpret_cast<char*>(weights_), sizeof(float) * weight_count());
+    stream.read(reinterpret_cast<char*>(biases_), sizeof(float) * output_size_);
+    if (!stream) {
         throw std::runtime_error("FC parametreleri okunamadi");
     }
 }

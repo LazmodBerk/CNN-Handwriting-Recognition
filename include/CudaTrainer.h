@@ -9,17 +9,17 @@ namespace handwriting {
 
 class CudaTrainer {
 public:
-    static bool is_available(std::string& aygit_adi, std::string& neden);
+    static bool is_available(std::string& device_name, std::string& reason);
 
-    static EpochReport* train(CNN& ag, Dataset& training,
+    static EpochReport* train(CNN& model, Dataset& training,
                               const Dataset* validation,
-                              const TrainingOptions& secenekler,
-                              int& rapor_sayisi,
+                              const TrainingOptions& options,
+                              int& report_count,
                               EpochCallback epoch_callback = nullptr,
                               void* epoch_context = nullptr,
-                              TrainingProgressCallback ilerleme_geri_cagrisi = nullptr,
-                              void* ilerleme_baglami = nullptr,
-                              const std::atomic<bool>* iptal_istegi = nullptr);
+                              TrainingProgressCallback progress_callback = nullptr,
+                              void* progress_context = nullptr,
+                              const std::atomic<bool>* cancel_requested = nullptr);
 };
 
 }  // namespace handwriting

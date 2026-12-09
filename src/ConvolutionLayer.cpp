@@ -10,294 +10,294 @@
 
 namespace handwriting {
 
-ConvolutionLayer::ConvolutionLayer(int girdi_kanal_sayisi, int cikti_kanal_sayisi,
-                                   int filtre_boyutu, int adim, int dolgu,
-                                   std::mt19937& uretec)
-    : girdi_kanallari_(girdi_kanal_sayisi), cikti_kanallari_(cikti_kanal_sayisi),
-      filtre_boyutu_(filtre_boyutu), adim_(adim), dolgu_(dolgu),
-      girdi_yuksekligi_(0), girdi_genisligi_(0), cikti_yuksekligi_(0), cikti_genisligi_(0),
-      agirliklar_(nullptr), biaslar_(nullptr), agirlik_gradyanlari_(nullptr),
-      bias_gradyanlari_(nullptr), girdi_bellegi_(nullptr), ciktilar_(nullptr),
-      girdi_gradyanlari_(nullptr) {
-    if (girdi_kanal_sayisi <= 0 || cikti_kanal_sayisi <= 0 || filtre_boyutu <= 0 || adim <= 0) {
+ConvolutionLayer::ConvolutionLayer(int input_channels, int output_channels,
+                                   int kernel_size, int stride, int padding,
+                                   std::mt19937& generator)
+    : input_channels_(input_channels), output_channels_(output_channels),
+      kernel_size_(kernel_size), stride_(stride), padding_(padding),
+      input_height_(0), input_width_(0), output_height_(0), output_width_(0),
+      weights_(nullptr), biases_(nullptr), weight_gradients_(nullptr),
+      bias_gradients_(nullptr), input_cache_(nullptr), output_(nullptr),
+      input_gradient_(nullptr) {
+    if (input_channels <= 0 || output_channels <= 0 || kernel_size <= 0 || stride <= 0) {
         throw std::invalid_argument("Gecersiz convolution boyutu");
     }
-    const int agirlik_sayisi = weight_count();
-    agirliklar_ = new float[agirlik_sayisi];
-    biaslar_ = new float[cikti_kanallari_]();
-    agirlik_gradyanlari_ = new float[agirlik_sayisi]();
-    bias_gradyanlari_ = new float[cikti_kanallari_]();
+    const int count = weight_count();
+    weights_ = new float[count];
+    biases_ = new float[output_channels_]();
+    weight_gradients_ = new float[count]();
+    bias_gradients_ = new float[output_channels_]();
 
-    const float standart_sapma = std::sqrt(2.0F /
-        (girdi_kanallari_ * filtre_boyutu_ * filtre_boyutu_));
-    std::normal_distribution<float> dagilim(0.0F, standart_sapma);
-    for (int i = 0; i < agirlik_sayisi; i++) {
-        agirliklar_[i] = dagilim(uretec);
+    const float standard_deviation = std::sqrt(2.0F /
+        (input_channels_ * kernel_size_ * kernel_size_));
+    std::normal_distribution<float> distribution(0.0F, standard_deviation);
+    for (int i = 0; i < count; i++) {
+        weights_[i] = distribution(generator);
     }
 }
 
 ConvolutionLayer::~ConvolutionLayer() {
-    delete[] agirliklar_;
-    delete[] biaslar_;
-    delete[] agirlik_gradyanlari_;
-    delete[] bias_gradyanlari_;
+    delete[] weights_;
+    delete[] biases_;
+    delete[] weight_gradients_;
+    delete[] bias_gradients_;
     release_runtime_buffers();
 }
 
 int ConvolutionLayer::weight_count() const {
-    return cikti_kanallari_ * girdi_kanallari_ * filtre_boyutu_ * filtre_boyutu_;
+    return output_channels_ * input_channels_ * kernel_size_ * kernel_size_;
 }
 
 void ConvolutionLayer::release_runtime_buffers() {
-    delete[] girdi_bellegi_;
-    delete[] ciktilar_;
-    delete[] girdi_gradyanlari_;
-    girdi_bellegi_ = nullptr;
-    ciktilar_ = nullptr;
-    girdi_gradyanlari_ = nullptr;
+    delete[] input_cache_;
+    delete[] output_;
+    delete[] input_gradient_;
+    input_cache_ = nullptr;
+    output_ = nullptr;
+    input_gradient_ = nullptr;
 }
 
-const float* ConvolutionLayer::forward(const float* girdi, int girdi_yuksekligi, int girdi_genisligi) {
-    if (!girdi || girdi_yuksekligi <= 0 || girdi_genisligi <= 0) {
+const float* ConvolutionLayer::forward(const float* input, int input_height, int input_width) {
+    if (!input || input_height <= 0 || input_width <= 0) {
         throw std::invalid_argument("Convolution girdisi gecersiz");
     }
-    const int yeni_cikti_yuksekligi = (girdi_yuksekligi + 2 * dolgu_ - filtre_boyutu_) / adim_ + 1;
-    const int yeni_cikti_genisligi = (girdi_genisligi + 2 * dolgu_ - filtre_boyutu_) / adim_ + 1;
-    if (yeni_cikti_yuksekligi <= 0 || yeni_cikti_genisligi <= 0) {
+    const int new_output_height = (input_height + 2 * padding_ - kernel_size_) / stride_ + 1;
+    const int new_output_width = (input_width + 2 * padding_ - kernel_size_) / stride_ + 1;
+    if (new_output_height <= 0 || new_output_width <= 0) {
         throw std::invalid_argument("Convolution cikis boyutu gecersiz");
     }
-    if (girdi_yuksekligi_ != girdi_yuksekligi || girdi_genisligi_ != girdi_genisligi || !ciktilar_) {
+    if (input_height_ != input_height || input_width_ != input_width || !output_) {
         release_runtime_buffers();
-        girdi_yuksekligi_ = girdi_yuksekligi;
-        girdi_genisligi_ = girdi_genisligi;
-        cikti_yuksekligi_ = yeni_cikti_yuksekligi;
-        cikti_genisligi_ = yeni_cikti_genisligi;
-        girdi_bellegi_ = new float[input_count()];
-        ciktilar_ = new float[output_count()];
-        girdi_gradyanlari_ = new float[input_count()];
+        input_height_ = input_height;
+        input_width_ = input_width;
+        output_height_ = new_output_height;
+        output_width_ = new_output_width;
+        input_cache_ = new float[input_count()];
+        output_ = new float[output_count()];
+        input_gradient_ = new float[input_count()];
     }
-    std::memcpy(girdi_bellegi_, girdi, sizeof(float) * input_count());
+    std::memcpy(input_cache_, input, sizeof(float) * input_count());
 
-    const float* girdi_verisi = girdi_bellegi_;
-    const float* filtre_verisi = agirliklar_;
-    const float* bias_verisi = biaslar_;
-    float* cikti_verisi = ciktilar_;
-    if (adim_ == 1) {
-        const int cikti_kanal_alani = cikti_yuksekligi_ * cikti_genisligi_;
-        const int girdi_kanal_alani = girdi_yuksekligi_ * girdi_genisligi_;
-        for (int cikti_kanali = 0; cikti_kanali < cikti_kanallari_; cikti_kanali++) {
-            float* cikti_kanal_verisi = cikti_verisi +
-                static_cast<std::size_t>(cikti_kanali) * cikti_kanal_alani;
-            std::fill(cikti_kanal_verisi, cikti_kanal_verisi + cikti_kanal_alani, bias_verisi[cikti_kanali]);
-            for (int girdi_kanali = 0; girdi_kanali < girdi_kanallari_; girdi_kanali++) {
-                const float* girdi_kanal_verisi = girdi_verisi +
-                    static_cast<std::size_t>(girdi_kanali) * girdi_kanal_alani;
-                for (int filtre_satiri = 0; filtre_satiri < filtre_boyutu_; filtre_satiri++) {
-                    const int cikti_satir_baslangici = std::max(0, dolgu_ - filtre_satiri);
-                    const int cikti_satir_bitisi = std::min(cikti_yuksekligi_, girdi_yuksekligi_ + dolgu_ - filtre_satiri);
-                    for (int filtre_sutunu = 0; filtre_sutunu < filtre_boyutu_; filtre_sutunu++) {
-                        const int cikti_sutun_baslangici = std::max(0, dolgu_ - filtre_sutunu);
-                        const int cikti_sutun_bitisi = std::min(cikti_genisligi_, girdi_genisligi_ + dolgu_ - filtre_sutunu);
-                        const float agirlik = filtre_verisi[kernel_index(
-                            cikti_kanali, girdi_kanali, filtre_satiri, filtre_sutunu, girdi_kanallari_, filtre_boyutu_)];
-                        for (int cikti_satiri = cikti_satir_baslangici; cikti_satiri < cikti_satir_bitisi; cikti_satiri++) {
-                            const int girdi_y = cikti_satiri + filtre_satiri - dolgu_;
-                            const float* girdi_satir_verisi = girdi_kanal_verisi +
-                                static_cast<std::size_t>(girdi_y) * girdi_genisligi_ + cikti_sutun_baslangici + filtre_sutunu - dolgu_;
-                            float* cikti_satir_verisi = cikti_kanal_verisi +
-                                static_cast<std::size_t>(cikti_satiri) * cikti_genisligi_ + cikti_sutun_baslangici;
-                            const int satir_genisligi = cikti_sutun_bitisi - cikti_sutun_baslangici;
-                            for (int x = 0; x < satir_genisligi; x++) {
-                                cikti_satir_verisi[x] += girdi_satir_verisi[x] * agirlik;
+    const float* input_data = input_cache_;
+    const float* kernel_data = weights_;
+    const float* bias_data = biases_;
+    float* output_data = output_;
+    if (stride_ == 1) {
+        const int output_plane = output_height_ * output_width_;
+        const int input_plane = input_height_ * input_width_;
+        for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
+            float* output_plane_data = output_data +
+                static_cast<std::size_t>(output_channel) * output_plane;
+            std::fill(output_plane_data, output_plane_data + output_plane, bias_data[output_channel]);
+            for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
+                const float* input_plane_data = input_data +
+                    static_cast<std::size_t>(input_channel) * input_plane;
+                for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
+                    const int oy_begin = std::max(0, padding_ - kernel_row);
+                    const int oy_end = std::min(output_height_, input_height_ + padding_ - kernel_row);
+                    for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
+                        const int ox_begin = std::max(0, padding_ - kernel_col);
+                        const int ox_end = std::min(output_width_, input_width_ + padding_ - kernel_col);
+                        const float weight = kernel_data[kernel_index(
+                            output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_)];
+                        for (int output_row_index = oy_begin; output_row_index < oy_end; output_row_index++) {
+                            const int input_y = output_row_index + kernel_row - padding_;
+                            const float* input_row = input_plane_data +
+                                static_cast<std::size_t>(input_y) * input_width_ + ox_begin + kernel_col - padding_;
+                            float* output_row = output_plane_data +
+                                static_cast<std::size_t>(output_row_index) * output_width_ + ox_begin;
+                            const int width = ox_end - ox_begin;
+                            for (int x = 0; x < width; x++) {
+                                output_row[x] += input_row[x] * weight;
                             }
                         }
                     }
                 }
             }
         }
-        return ciktilar_;
+        return output_;
     }
-    for (int cikti_kanali = 0; cikti_kanali < cikti_kanallari_; cikti_kanali++) {
-        for (int cikti_satiri = 0; cikti_satiri < cikti_yuksekligi_; cikti_satiri++) {
-            for (int cikti_sutunu = 0; cikti_sutunu < cikti_genisligi_; cikti_sutunu++) {
-                float toplam = bias_verisi[cikti_kanali];
-                for (int girdi_kanali = 0; girdi_kanali < girdi_kanallari_; girdi_kanali++) {
-                    for (int filtre_satiri = 0; filtre_satiri < filtre_boyutu_; filtre_satiri++) {
-                        const int girdi_y = cikti_satiri * adim_ + filtre_satiri - dolgu_;
-                        if (girdi_y < 0 || girdi_y >= girdi_yuksekligi_) {
+    for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
+        for (int output_row_index = 0; output_row_index < output_height_; output_row_index++) {
+            for (int output_col_index = 0; output_col_index < output_width_; output_col_index++) {
+                float sum = bias_data[output_channel];
+                for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
+                    for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
+                        const int input_y = output_row_index * stride_ + kernel_row - padding_;
+                        if (input_y < 0 || input_y >= input_height_) {
                             continue;
                         }
-                        for (int filtre_sutunu = 0; filtre_sutunu < filtre_boyutu_; filtre_sutunu++) {
-                            const int girdi_x = cikti_sutunu * adim_ + filtre_sutunu - dolgu_;
-                            if (girdi_x < 0 || girdi_x >= girdi_genisligi_) {
+                        for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
+                            const int input_x = output_col_index * stride_ + kernel_col - padding_;
+                            if (input_x < 0 || input_x >= input_width_) {
                                 continue;
                             }
-                            const std::size_t girdi_indeksi = chw_index(girdi_kanali, girdi_y, girdi_x, girdi_yuksekligi_, girdi_genisligi_);
-                            const std::size_t agirlik_indeksi = kernel_index(
-                                cikti_kanali, girdi_kanali, filtre_satiri, filtre_sutunu, girdi_kanallari_, filtre_boyutu_);
-                            toplam += girdi_verisi[girdi_indeksi] * filtre_verisi[agirlik_indeksi];
+                            const std::size_t input_offset = chw_index(input_channel, input_y, input_x, input_height_, input_width_);
+                            const std::size_t weight_offset = kernel_index(
+                                output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_);
+                            sum += input_data[input_offset] * kernel_data[weight_offset];
                         }
                     }
                 }
-                const std::size_t cikti_indeksi = chw_index(
-                    cikti_kanali, cikti_satiri, cikti_sutunu, cikti_yuksekligi_, cikti_genisligi_);
-                cikti_verisi[cikti_indeksi] = toplam;
+                const std::size_t output_offset = chw_index(
+                    output_channel, output_row_index, output_col_index, output_height_, output_width_);
+                output_data[output_offset] = sum;
             }
         }
     }
-    return ciktilar_;
+    return output_;
 }
 
-float* ConvolutionLayer::backward(const float* cikti_gradyani) {
-    if (!cikti_gradyani || !ciktilar_ || !girdi_bellegi_) {
+float* ConvolutionLayer::backward(const float* output_gradient) {
+    if (!output_gradient || !output_ || !input_cache_) {
         throw std::logic_error("Convolution backward icin once forward cagrilmali");
     }
-    std::fill(girdi_gradyanlari_, girdi_gradyanlari_ + input_count(), 0.0F);
-    const float* ust_gradyan = cikti_gradyani;
-    const float* saklanan_girdi = girdi_bellegi_;
-    const float* filtre_verisi = agirliklar_;
-    float* filtre_gradyani = agirlik_gradyanlari_;
-    float* bias_gradyani = bias_gradyanlari_;
-    float* girdi_gradyani = girdi_gradyanlari_;
+    std::fill(input_gradient_, input_gradient_ + input_count(), 0.0F);
+    const float* upstream = output_gradient;
+    const float* cached_input = input_cache_;
+    const float* kernel_data = weights_;
+    float* kernel_gradient = weight_gradients_;
+    float* bias_gradient = bias_gradients_;
+    float* input_gradient = input_gradient_;
 
-    if (adim_ == 1) {
-        const int cikti_kanal_alani = cikti_yuksekligi_ * cikti_genisligi_;
-        const int girdi_kanal_alani = girdi_yuksekligi_ * girdi_genisligi_;
-        for (int cikti_kanali = 0; cikti_kanali < cikti_kanallari_; cikti_kanali++) {
-            const float* ust_gradyan_kanali = ust_gradyan +
-                static_cast<std::size_t>(cikti_kanali) * cikti_kanal_alani;
-            float bias_toplami = 0.0F;
-            for (int i = 0; i < cikti_kanal_alani; i++) {
-                bias_toplami += ust_gradyan_kanali[i];
+    if (stride_ == 1) {
+        const int output_plane = output_height_ * output_width_;
+        const int input_plane = input_height_ * input_width_;
+        for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
+            const float* upstream_plane = upstream +
+                static_cast<std::size_t>(output_channel) * output_plane;
+            float bias_sum = 0.0F;
+            for (int i = 0; i < output_plane; i++) {
+                bias_sum += upstream_plane[i];
             }
-            bias_gradyani[cikti_kanali] += bias_toplami;
-            for (int girdi_kanali = 0; girdi_kanali < girdi_kanallari_; girdi_kanali++) {
-                const float* girdi_kanal_verisi = saklanan_girdi +
-                    static_cast<std::size_t>(girdi_kanali) * girdi_kanal_alani;
-                float* girdi_gradyan_kanali = girdi_gradyani +
-                    static_cast<std::size_t>(girdi_kanali) * girdi_kanal_alani;
-                for (int filtre_satiri = 0; filtre_satiri < filtre_boyutu_; filtre_satiri++) {
-                    const int cikti_satir_baslangici = std::max(0, dolgu_ - filtre_satiri);
-                    const int cikti_satir_bitisi = std::min(cikti_yuksekligi_, girdi_yuksekligi_ + dolgu_ - filtre_satiri);
-                    for (int filtre_sutunu = 0; filtre_sutunu < filtre_boyutu_; filtre_sutunu++) {
-                        const int cikti_sutun_baslangici = std::max(0, dolgu_ - filtre_sutunu);
-                        const int cikti_sutun_bitisi = std::min(cikti_genisligi_, girdi_genisligi_ + dolgu_ - filtre_sutunu);
-                        const std::size_t agirlik_indeksi = kernel_index(
-                            cikti_kanali, girdi_kanali, filtre_satiri, filtre_sutunu, girdi_kanallari_, filtre_boyutu_);
-                        const float agirlik = filtre_verisi[agirlik_indeksi];
-                        float agirlik_toplami = 0.0F;
-                        for (int cikti_satiri = cikti_satir_baslangici; cikti_satiri < cikti_satir_bitisi; cikti_satiri++) {
-                            const int girdi_y = cikti_satiri + filtre_satiri - dolgu_;
-                            const float* ust_gradyan_satiri = ust_gradyan_kanali +
-                                static_cast<std::size_t>(cikti_satiri) * cikti_genisligi_ + cikti_sutun_baslangici;
-                            const float* girdi_satir_verisi = girdi_kanal_verisi +
-                                static_cast<std::size_t>(girdi_y) * girdi_genisligi_ + cikti_sutun_baslangici + filtre_sutunu - dolgu_;
-                            float* girdi_gradyan_satiri = girdi_gradyan_kanali +
-                                static_cast<std::size_t>(girdi_y) * girdi_genisligi_ + cikti_sutun_baslangici + filtre_sutunu - dolgu_;
-                            const int satir_genisligi = cikti_sutun_bitisi - cikti_sutun_baslangici;
-                            for (int x = 0; x < satir_genisligi; x++) {
-                                const float delta = ust_gradyan_satiri[x];
-                                agirlik_toplami += delta * girdi_satir_verisi[x];
-                                girdi_gradyan_satiri[x] += delta * agirlik;
+            bias_gradient[output_channel] += bias_sum;
+            for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
+                const float* input_plane_data = cached_input +
+                    static_cast<std::size_t>(input_channel) * input_plane;
+                float* input_gradient_plane = input_gradient +
+                    static_cast<std::size_t>(input_channel) * input_plane;
+                for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
+                    const int oy_begin = std::max(0, padding_ - kernel_row);
+                    const int oy_end = std::min(output_height_, input_height_ + padding_ - kernel_row);
+                    for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
+                        const int ox_begin = std::max(0, padding_ - kernel_col);
+                        const int ox_end = std::min(output_width_, input_width_ + padding_ - kernel_col);
+                        const std::size_t weight_offset = kernel_index(
+                            output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_);
+                        const float weight = kernel_data[weight_offset];
+                        float weight_sum = 0.0F;
+                        for (int output_row_index = oy_begin; output_row_index < oy_end; output_row_index++) {
+                            const int input_y = output_row_index + kernel_row - padding_;
+                            const float* upstream_row = upstream_plane +
+                                static_cast<std::size_t>(output_row_index) * output_width_ + ox_begin;
+                            const float* input_row = input_plane_data +
+                                static_cast<std::size_t>(input_y) * input_width_ + ox_begin + kernel_col - padding_;
+                            float* input_gradient_row = input_gradient_plane +
+                                static_cast<std::size_t>(input_y) * input_width_ + ox_begin + kernel_col - padding_;
+                            const int width = ox_end - ox_begin;
+                            for (int x = 0; x < width; x++) {
+                                const float delta = upstream_row[x];
+                                weight_sum += delta * input_row[x];
+                                input_gradient_row[x] += delta * weight;
                             }
                         }
-                        filtre_gradyani[agirlik_indeksi] += agirlik_toplami;
+                        kernel_gradient[weight_offset] += weight_sum;
                     }
                 }
             }
         }
-        return girdi_gradyanlari_;
+        return input_gradient_;
     }
 
-    for (int cikti_kanali = 0; cikti_kanali < cikti_kanallari_; cikti_kanali++) {
-        for (int cikti_satiri = 0; cikti_satiri < cikti_yuksekligi_; cikti_satiri++) {
-            for (int cikti_sutunu = 0; cikti_sutunu < cikti_genisligi_; cikti_sutunu++) {
-                const std::size_t cikti_indeksi = chw_index(
-                    cikti_kanali, cikti_satiri, cikti_sutunu, cikti_yuksekligi_, cikti_genisligi_);
-                const float delta = ust_gradyan[cikti_indeksi];
-                bias_gradyani[cikti_kanali] += delta;
+    for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
+        for (int output_row_index = 0; output_row_index < output_height_; output_row_index++) {
+            for (int output_col_index = 0; output_col_index < output_width_; output_col_index++) {
+                const std::size_t output_offset = chw_index(
+                    output_channel, output_row_index, output_col_index, output_height_, output_width_);
+                const float delta = upstream[output_offset];
+                bias_gradient[output_channel] += delta;
 
-                for (int girdi_kanali = 0; girdi_kanali < girdi_kanallari_; girdi_kanali++) {
-                    for (int filtre_satiri = 0; filtre_satiri < filtre_boyutu_; filtre_satiri++) {
-                        const int girdi_y = cikti_satiri * adim_ + filtre_satiri - dolgu_;
-                        if (girdi_y < 0 || girdi_y >= girdi_yuksekligi_) {
+                for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
+                    for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
+                        const int input_y = output_row_index * stride_ + kernel_row - padding_;
+                        if (input_y < 0 || input_y >= input_height_) {
                             continue;
                         }
-                        for (int filtre_sutunu = 0; filtre_sutunu < filtre_boyutu_; filtre_sutunu++) {
-                            const int girdi_x = cikti_sutunu * adim_ + filtre_sutunu - dolgu_;
-                            if (girdi_x < 0 || girdi_x >= girdi_genisligi_) {
+                        for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
+                            const int input_x = output_col_index * stride_ + kernel_col - padding_;
+                            if (input_x < 0 || input_x >= input_width_) {
                                 continue;
                             }
-                            const std::size_t girdi_indeksi = chw_index(girdi_kanali, girdi_y, girdi_x, girdi_yuksekligi_, girdi_genisligi_);
-                            const std::size_t agirlik_indeksi = kernel_index(
-                                cikti_kanali, girdi_kanali, filtre_satiri, filtre_sutunu, girdi_kanallari_, filtre_boyutu_);
-                            filtre_gradyani[agirlik_indeksi] +=
-                                delta * saklanan_girdi[girdi_indeksi];
+                            const std::size_t input_offset = chw_index(input_channel, input_y, input_x, input_height_, input_width_);
+                            const std::size_t weight_offset = kernel_index(
+                                output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_);
+                            kernel_gradient[weight_offset] +=
+                                delta * cached_input[input_offset];
                             // Bu toplama, tam convolution geri yayilimini (180 derece donuk
                             // kernel etkisini) forward indekslerinin ters eslemesiyle gerceklestirir.
-                            girdi_gradyani[girdi_indeksi] +=
-                                delta * filtre_verisi[agirlik_indeksi];
+                            input_gradient[input_offset] +=
+                                delta * kernel_data[weight_offset];
                         }
                     }
                 }
             }
         }
     }
-    return girdi_gradyanlari_;
+    return input_gradient_;
 }
 
 void ConvolutionLayer::zero_grad() {
-    std::fill(agirlik_gradyanlari_, agirlik_gradyanlari_ + weight_count(), 0.0F);
-    std::fill(bias_gradyanlari_, bias_gradyanlari_ + cikti_kanallari_, 0.0F);
+    std::fill(weight_gradients_, weight_gradients_ + weight_count(), 0.0F);
+    std::fill(bias_gradients_, bias_gradients_ + output_channels_, 0.0F);
 }
 
-void ConvolutionLayer::step(float ogrenme_orani, int grup_boyutu) {
-    if (grup_boyutu <= 0) {
+void ConvolutionLayer::step(float learning_rate, int batch_size) {
+    if (batch_size <= 0) {
         throw std::invalid_argument("Batch size sifirdan buyuk olmali");
     }
-    const float olcek = ogrenme_orani / (grup_boyutu);
+    const float scale = learning_rate / (batch_size);
     for (int i = 0; i < weight_count(); i++) {
-        agirliklar_[i] -= olcek * agirlik_gradyanlari_[i];
+        weights_[i] -= scale * weight_gradients_[i];
     }
-    for (int i = 0; i < cikti_kanallari_; i++) {
-        biaslar_[i] -= olcek * bias_gradyanlari_[i];
+    for (int i = 0; i < output_channels_; i++) {
+        biases_[i] -= scale * bias_gradients_[i];
     }
 }
 
-void ConvolutionLayer::copy_parameters_from(const ConvolutionLayer& diger) {
-    if (girdi_kanallari_ != diger.girdi_kanallari_ ||
-        cikti_kanallari_ != diger.cikti_kanallari_ ||
-        filtre_boyutu_ != diger.filtre_boyutu_ || adim_ != diger.adim_ ||
-        dolgu_ != diger.dolgu_) {
+void ConvolutionLayer::copy_parameters_from(const ConvolutionLayer& other) {
+    if (input_channels_ != other.input_channels_ ||
+        output_channels_ != other.output_channels_ ||
+        kernel_size_ != other.kernel_size_ || stride_ != other.stride_ ||
+        padding_ != other.padding_) {
         throw std::invalid_argument("Convolution parametre boyutlari uyusmuyor");
     }
-    std::copy(diger.agirliklar_, diger.agirliklar_ + weight_count(), agirliklar_);
-    std::copy(diger.biaslar_, diger.biaslar_ + cikti_kanallari_, biaslar_);
+    std::copy(other.weights_, other.weights_ + weight_count(), weights_);
+    std::copy(other.biases_, other.biases_ + output_channels_, biases_);
 }
 
-void ConvolutionLayer::add_gradients_from(const ConvolutionLayer& diger) {
-    if (girdi_kanallari_ != diger.girdi_kanallari_ ||
-        cikti_kanallari_ != diger.cikti_kanallari_ ||
-        filtre_boyutu_ != diger.filtre_boyutu_) {
+void ConvolutionLayer::add_gradients_from(const ConvolutionLayer& other) {
+    if (input_channels_ != other.input_channels_ ||
+        output_channels_ != other.output_channels_ ||
+        kernel_size_ != other.kernel_size_) {
         throw std::invalid_argument("Convolution gradient boyutlari uyusmuyor");
     }
     for (int i = 0; i < weight_count(); i++) {
-        agirlik_gradyanlari_[i] += diger.agirlik_gradyanlari_[i];
+        weight_gradients_[i] += other.weight_gradients_[i];
     }
-    for (int i = 0; i < cikti_kanallari_; i++) {
-        bias_gradyanlari_[i] += diger.bias_gradyanlari_[i];
+    for (int i = 0; i < output_channels_; i++) {
+        bias_gradients_[i] += other.bias_gradients_[i];
     }
 }
 
-void ConvolutionLayer::write(std::ostream& dosya_akisi) const {
-    dosya_akisi.write(reinterpret_cast<const char*>(agirliklar_), sizeof(float) * weight_count());
-    dosya_akisi.write(reinterpret_cast<const char*>(biaslar_), sizeof(float) * cikti_kanallari_);
+void ConvolutionLayer::write(std::ostream& stream) const {
+    stream.write(reinterpret_cast<const char*>(weights_), sizeof(float) * weight_count());
+    stream.write(reinterpret_cast<const char*>(biases_), sizeof(float) * output_channels_);
 }
 
-void ConvolutionLayer::read(std::istream& dosya_akisi) {
-    dosya_akisi.read(reinterpret_cast<char*>(agirliklar_), sizeof(float) * weight_count());
-    dosya_akisi.read(reinterpret_cast<char*>(biaslar_), sizeof(float) * cikti_kanallari_);
-    if (!dosya_akisi) {
+void ConvolutionLayer::read(std::istream& stream) {
+    stream.read(reinterpret_cast<char*>(weights_), sizeof(float) * weight_count());
+    stream.read(reinterpret_cast<char*>(biases_), sizeof(float) * output_channels_);
+    if (!stream) {
         throw std::runtime_error("Convolution parametreleri okunamadi");
     }
 }

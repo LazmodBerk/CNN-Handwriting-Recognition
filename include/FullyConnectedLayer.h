@@ -8,44 +8,44 @@ namespace handwriting {
 class FullyConnectedLayer {
 public:
     FullyConnectedLayer(int input_size, int output_size, bool use_relu,
-                        std::mt19937& uretec);
+                        std::mt19937& generator);
     ~FullyConnectedLayer();
 
     FullyConnectedLayer(const FullyConnectedLayer&) = delete;
     FullyConnectedLayer& operator=(const FullyConnectedLayer&) = delete;
 
-    const float* forward(const float* girdi);
-    float* backward(const float* cikti_gradyani);
+    const float* forward(const float* input);
+    float* backward(const float* output_gradient);
     void zero_grad();
     void step(float learning_rate, int batch_size);
-    void copy_parameters_from(const FullyConnectedLayer& diger);
-    void add_gradients_from(const FullyConnectedLayer& diger);
+    void copy_parameters_from(const FullyConnectedLayer& other);
+    void add_gradients_from(const FullyConnectedLayer& other);
 
-    int input_size() const { return girdi_sayisi_; }
-    int output_size() const { return cikti_sayisi_; }
-    bool uses_relu() const { return relu_kullan_; }
-    int weight_count() const { return girdi_sayisi_ * cikti_sayisi_; }
+    int input_size() const { return input_size_; }
+    int output_size() const { return output_size_; }
+    bool uses_relu() const { return use_relu_; }
+    int weight_count() const { return input_size_ * output_size_; }
 
-    float* weights() { return agirliklar_; }
-    float* biases() { return biaslar_; }
-    const float* weights() const { return agirliklar_; }
-    const float* biases() const { return biaslar_; }
-    const float* weight_gradients() const { return agirlik_gradyanlari_; }
+    float* weights() { return weights_; }
+    float* biases() { return biases_; }
+    const float* weights() const { return weights_; }
+    const float* biases() const { return biases_; }
+    const float* weight_gradients() const { return weight_gradients_; }
 
-    void write(std::ostream& dosya_akisi) const;
-    void read(std::istream& dosya_akisi);
+    void write(std::ostream& stream) const;
+    void read(std::istream& stream);
 
 private:
-    int girdi_sayisi_;
-    int cikti_sayisi_;
-    bool relu_kullan_;
-    float* agirliklar_;
-    float* biaslar_;
-    float* agirlik_gradyanlari_;
-    float* bias_gradyanlari_;
-    float* girdi_bellegi_;
-    float* ciktilar_;
-    float* girdi_gradyanlari_;
+    int input_size_;
+    int output_size_;
+    bool use_relu_;
+    float* weights_;
+    float* biases_;
+    float* weight_gradients_;
+    float* bias_gradients_;
+    float* input_cache_;
+    float* output_;
+    float* input_gradient_;
 };
 
 }  // namespace handwriting

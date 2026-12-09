@@ -14,511 +14,511 @@ namespace {
 const char kModelMagicV1[8] = {'H', 'W', 'C', 'N', 'N', '0', '1', '\0'};
 const char kModelMagicV2[8] = {'H', 'W', 'C', 'N', 'N', '0', '2', '\0'};
 
-void write_int(std::ostream& dosya_akisi, int deger) {
-    dosya_akisi.write(reinterpret_cast<const char*>(&deger), sizeof(deger));
+void write_int(std::ostream& stream, int value) {
+    stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
 }
 
-int read_int(std::istream& dosya_akisi) {
-    int deger = 0;
-    dosya_akisi.read(reinterpret_cast<char*>(&deger), sizeof(deger));
-    if (!dosya_akisi) {
+int read_int(std::istream& stream) {
+    int value = 0;
+    stream.read(reinterpret_cast<char*>(&value), sizeof(value));
+    if (!stream) {
         throw std::runtime_error("Model dosyasi eksik veya bozuk");
     }
-    return deger;
+    return value;
 }
 
-void write_string(std::ostream& dosya_akisi, const std::string& deger) {
-    write_int(dosya_akisi, static_cast<int>(deger.size()));
-    dosya_akisi.write(deger.data(), static_cast<std::streamsize>(deger.size()));
+void write_string(std::ostream& stream, const std::string& value) {
+    write_int(stream, static_cast<int>(value.size()));
+    stream.write(value.data(), static_cast<std::streamsize>(value.size()));
 }
 
-std::string read_string(std::istream& dosya_akisi) {
-    const int uzunluk = read_int(dosya_akisi);
-    if (uzunluk < 0 || uzunluk > 1024 * 1024) {
+std::string read_string(std::istream& stream) {
+    const int length = read_int(stream);
+    if (length < 0 || length > 1024 * 1024) {
         throw std::runtime_error("Model string uzunlugu gecersiz");
     }
-    char* text = new char[static_cast<std::size_t>(uzunluk) + 1];
-    dosya_akisi.read(text, uzunluk);
-    if (!dosya_akisi) {
+    char* text = new char[static_cast<std::size_t>(length) + 1];
+    stream.read(text, length);
+    if (!stream) {
         delete[] text;
         throw std::runtime_error("Model string verisi eksik");
     }
-    text[uzunluk] = '\0';
-    std::string sonuc(text, static_cast<std::size_t>(uzunluk));
+    text[length] = '\0';
+    std::string result(text, static_cast<std::size_t>(length));
     delete[] text;
-    return sonuc;
+    return result;
 }
 
-TensorShape convolution_shape(const TensorShape& girdi, int filtre_sayisi,
-                              int filtre, int adim, int dolgu) {
-    return TensorShape(filtre_sayisi,
-        (girdi.height + 2 * dolgu - filtre) / adim + 1,
-        (girdi.width + 2 * dolgu - filtre) / adim + 1);
+TensorShape convolution_shape(const TensorShape& input, int filters,
+                              int kernel, int stride, int padding) {
+    return TensorShape(filters,
+        (input.height + 2 * padding - kernel) / stride + 1,
+        (input.width + 2 * padding - kernel) / stride + 1);
 }
 
-TensorShape pooling_shape(const TensorShape& girdi, int size, int adim) {
-    return TensorShape(girdi.channels,
-        (girdi.height - size) / adim + 1,
-        (girdi.width - size) / adim + 1);
+TensorShape pooling_shape(const TensorShape& input, int size, int stride) {
+    return TensorShape(input.channels,
+        (input.height - size) / stride + 1,
+        (input.width - size) / stride + 1);
 }
 
 }  // namespace
 
-Prediction::Prediction(int sayi)
-    : class_index(-1), probability(0.0F), probability_count(sayi),
-      probabilities(sayi > 0 ? new float[sayi] : nullptr) {}
+Prediction::Prediction(int count)
+    : class_index(-1), probability(0.0F), probability_count(count),
+      probabilities(count > 0 ? new float[count] : nullptr) {}
 
 Prediction::~Prediction() { delete[] probabilities; }
 
-CNN::CNN(const Architecture& architecture, std::uint32_t rastgelelik_tohumu)
-    : mimari_(architecture), evrisim_katmanlari_(nullptr), relu_katmanlari_(nullptr), havuzlama_katmanlari_(nullptr),
-      tam_baglantili_katmanlar_(nullptr), tam_baglantili_katman_sayisi_(0),
-      logitler_(nullptr), olasiliklar_(nullptr), ortak_katman_sayisi_(0),
-      rakam_ornek_sayisi_(0), harf_ornek_sayisi_(0) {
+CNN::CNN(const Architecture& architecture, std::uint32_t seed)
+    : architecture_(architecture), convolutions_(nullptr), relus_(nullptr), pools_(nullptr),
+      fully_connected_layers_(nullptr), fully_connected_count_(0),
+      logits_(nullptr), probabilities_(nullptr), shared_fully_connected_count_(0),
+      digit_batch_samples_(0), letter_batch_samples_(0) {
     validate_architecture();
-    std::mt19937 uretec(rastgelelik_tohumu);
+    std::mt19937 generator(seed);
 
-    evrisim_katmanlari_ = new ConvolutionLayer*[3];
-    relu_katmanlari_ = new ReLULayer*[3];
-    havuzlama_katmanlari_ = new MaxPoolingLayer*[2];
+    convolutions_ = new ConvolutionLayer*[3];
+    relus_ = new ReLULayer*[3];
+    pools_ = new MaxPoolingLayer*[2];
     for (int i = 0; i < 3; i++) {
-        evrisim_katmanlari_[i] = nullptr;
+        convolutions_[i] = nullptr;
     }
     for (int i = 0; i < 3; i++) {
-        relu_katmanlari_[i] = nullptr;
+        relus_[i] = nullptr;
     }
     for (int i = 0; i < 2; i++) {
-        havuzlama_katmanlari_[i] = nullptr;
+        pools_[i] = nullptr;
     }
 
     try {
-        evrisim_katmanlari_[0] = new ConvolutionLayer(
-            mimari_.input_channels, mimari_.conv1_filters,
-            mimari_.kernel_size, mimari_.conv_stride,
-            mimari_.conv_padding, uretec);
-        evrisim_katmanlari_[1] = new ConvolutionLayer(
-            mimari_.conv1_filters, mimari_.conv2_filters,
-            mimari_.kernel_size, mimari_.conv_stride,
-            mimari_.conv_padding, uretec);
-        evrisim_katmanlari_[2] = new ConvolutionLayer(
-            mimari_.conv2_filters, mimari_.conv3_filters,
-            mimari_.kernel_size, mimari_.conv_stride,
-            mimari_.conv_padding, uretec);
+        convolutions_[0] = new ConvolutionLayer(
+            architecture_.input_channels, architecture_.conv1_filters,
+            architecture_.kernel_size, architecture_.conv_stride,
+            architecture_.conv_padding, generator);
+        convolutions_[1] = new ConvolutionLayer(
+            architecture_.conv1_filters, architecture_.conv2_filters,
+            architecture_.kernel_size, architecture_.conv_stride,
+            architecture_.conv_padding, generator);
+        convolutions_[2] = new ConvolutionLayer(
+            architecture_.conv2_filters, architecture_.conv3_filters,
+            architecture_.kernel_size, architecture_.conv_stride,
+            architecture_.conv_padding, generator);
         for (int i = 0; i < 3; i++) {
-            relu_katmanlari_[i] = new ReLULayer();
+            relus_[i] = new ReLULayer();
         }
-        havuzlama_katmanlari_[0] = new MaxPoolingLayer(mimari_.pool_size, mimari_.pool_stride);
-        havuzlama_katmanlari_[1] = new MaxPoolingLayer(mimari_.pool_size, mimari_.pool_stride);
+        pools_[0] = new MaxPoolingLayer(architecture_.pool_size, architecture_.pool_stride);
+        pools_[1] = new MaxPoolingLayer(architecture_.pool_size, architecture_.pool_stride);
 
-        const TensorShape girdi_boyutu(mimari_.input_channels,
-                                      mimari_.input_height,
-                                      mimari_.input_width);
-        evrisim_boyutlari_[0] = convolution_shape(girdi_boyutu, mimari_.conv1_filters,
-            mimari_.kernel_size, mimari_.conv_stride, mimari_.conv_padding);
-        havuzlama_boyutlari_[0] = pooling_shape(evrisim_boyutlari_[0], mimari_.pool_size,
-                                       mimari_.pool_stride);
-        evrisim_boyutlari_[1] = convolution_shape(havuzlama_boyutlari_[0], mimari_.conv2_filters,
-            mimari_.kernel_size, mimari_.conv_stride, mimari_.conv_padding);
-        havuzlama_boyutlari_[1] = pooling_shape(evrisim_boyutlari_[1], mimari_.pool_size,
-                                       mimari_.pool_stride);
-        evrisim_boyutlari_[2] = convolution_shape(havuzlama_boyutlari_[1], mimari_.conv3_filters,
-            mimari_.kernel_size, mimari_.conv_stride, mimari_.conv_padding);
+        const TensorShape input_shape(architecture_.input_channels,
+                                      architecture_.input_height,
+                                      architecture_.input_width);
+        conv_shapes_[0] = convolution_shape(input_shape, architecture_.conv1_filters,
+            architecture_.kernel_size, architecture_.conv_stride, architecture_.conv_padding);
+        pool_shapes_[0] = pooling_shape(conv_shapes_[0], architecture_.pool_size,
+                                       architecture_.pool_stride);
+        conv_shapes_[1] = convolution_shape(pool_shapes_[0], architecture_.conv2_filters,
+            architecture_.kernel_size, architecture_.conv_stride, architecture_.conv_padding);
+        pool_shapes_[1] = pooling_shape(conv_shapes_[1], architecture_.pool_size,
+                                       architecture_.pool_stride);
+        conv_shapes_[2] = convolution_shape(pool_shapes_[1], architecture_.conv3_filters,
+            architecture_.kernel_size, architecture_.conv_stride, architecture_.conv_padding);
 
-        ortak_katman_sayisi_ = mimari_.fully_connected_layer_count - 1;
-        tam_baglantili_katman_sayisi_ = mimari_.fully_connected_layer_count +
-                                 (mimari_.separate_output_heads ? 1 : 0);
-        tam_baglantili_katmanlar_ = new FullyConnectedLayer*[tam_baglantili_katman_sayisi_];
-        for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-            tam_baglantili_katmanlar_[i] = nullptr;
+        shared_fully_connected_count_ = architecture_.fully_connected_layer_count - 1;
+        fully_connected_count_ = architecture_.fully_connected_layer_count +
+                                 (architecture_.separate_output_heads ? 1 : 0);
+        fully_connected_layers_ = new FullyConnectedLayer*[fully_connected_count_];
+        for (int i = 0; i < fully_connected_count_; i++) {
+            fully_connected_layers_[i] = nullptr;
         }
-        const int duzlestirilmis_boyut = evrisim_boyutlari_[2].elements();
-        tam_baglantili_katmanlar_[0] = new FullyConnectedLayer(
-            duzlestirilmis_boyut, mimari_.fc1_neurons, true, uretec);
-        if (mimari_.separate_output_heads) {
-            if (mimari_.fully_connected_layer_count == 3) {
-                tam_baglantili_katmanlar_[1] = new FullyConnectedLayer(
-                    mimari_.fc1_neurons, mimari_.fc2_neurons, true, uretec);
+        const int flattened = conv_shapes_[2].elements();
+        fully_connected_layers_[0] = new FullyConnectedLayer(
+            flattened, architecture_.fc1_neurons, true, generator);
+        if (architecture_.separate_output_heads) {
+            if (architecture_.fully_connected_layer_count == 3) {
+                fully_connected_layers_[1] = new FullyConnectedLayer(
+                    architecture_.fc1_neurons, architecture_.fc2_neurons, true, generator);
             }
-            const int baslik_girdisi = mimari_.fully_connected_layer_count == 2
-                ? mimari_.fc1_neurons : mimari_.fc2_neurons;
-            tam_baglantili_katmanlar_[ortak_katman_sayisi_] =
-                new FullyConnectedLayer(baslik_girdisi, 10, false, uretec);
-            tam_baglantili_katmanlar_[ortak_katman_sayisi_ + 1] =
-                new FullyConnectedLayer(baslik_girdisi, 26, false, uretec);
-        } else if (tam_baglantili_katman_sayisi_ == 2) {
-            tam_baglantili_katmanlar_[1] = new FullyConnectedLayer(
-                mimari_.fc1_neurons, mimari_.output_classes, false, uretec);
+            const int head_input = architecture_.fully_connected_layer_count == 2
+                ? architecture_.fc1_neurons : architecture_.fc2_neurons;
+            fully_connected_layers_[shared_fully_connected_count_] =
+                new FullyConnectedLayer(head_input, 10, false, generator);
+            fully_connected_layers_[shared_fully_connected_count_ + 1] =
+                new FullyConnectedLayer(head_input, 26, false, generator);
+        } else if (fully_connected_count_ == 2) {
+            fully_connected_layers_[1] = new FullyConnectedLayer(
+                architecture_.fc1_neurons, architecture_.output_classes, false, generator);
         } else {
-            tam_baglantili_katmanlar_[1] = new FullyConnectedLayer(
-                mimari_.fc1_neurons, mimari_.fc2_neurons, true, uretec);
-            tam_baglantili_katmanlar_[2] = new FullyConnectedLayer(
-                mimari_.fc2_neurons, mimari_.output_classes, false, uretec);
+            fully_connected_layers_[1] = new FullyConnectedLayer(
+                architecture_.fc1_neurons, architecture_.fc2_neurons, true, generator);
+            fully_connected_layers_[2] = new FullyConnectedLayer(
+                architecture_.fc2_neurons, architecture_.output_classes, false, generator);
         }
-        logitler_ = new float[mimari_.output_classes];
-        olasiliklar_ = new float[mimari_.output_classes];
+        logits_ = new float[architecture_.output_classes];
+        probabilities_ = new float[architecture_.output_classes];
     } catch (...) {
-        if (evrisim_katmanlari_) {
+        if (convolutions_) {
             for (int i = 0; i < 3; i++) {
-                delete evrisim_katmanlari_[i];
+                delete convolutions_[i];
             }
         }
-        if (havuzlama_katmanlari_) {
+        if (pools_) {
             for (int i = 0; i < 2; i++) {
-                delete havuzlama_katmanlari_[i];
+                delete pools_[i];
             }
         }
-        if (relu_katmanlari_) {
+        if (relus_) {
             for (int i = 0; i < 3; i++) {
-                delete relu_katmanlari_[i];
+                delete relus_[i];
             }
         }
-        if (tam_baglantili_katmanlar_) {
-            for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-                delete tam_baglantili_katmanlar_[i];
+        if (fully_connected_layers_) {
+            for (int i = 0; i < fully_connected_count_; i++) {
+                delete fully_connected_layers_[i];
             }
         }
-        delete[] evrisim_katmanlari_;
-        delete[] relu_katmanlari_;
-        delete[] havuzlama_katmanlari_;
-        delete[] tam_baglantili_katmanlar_;
-        delete[] logitler_;
-        delete[] olasiliklar_;
+        delete[] convolutions_;
+        delete[] relus_;
+        delete[] pools_;
+        delete[] fully_connected_layers_;
+        delete[] logits_;
+        delete[] probabilities_;
         throw;
     }
 }
 
 CNN::~CNN() {
-    if (evrisim_katmanlari_) {
+    if (convolutions_) {
         for (int i = 0; i < 3; i++) {
-            delete evrisim_katmanlari_[i];
+            delete convolutions_[i];
         }
     }
-    if (havuzlama_katmanlari_) {
+    if (pools_) {
         for (int i = 0; i < 2; i++) {
-            delete havuzlama_katmanlari_[i];
+            delete pools_[i];
         }
     }
-    if (relu_katmanlari_) {
+    if (relus_) {
         for (int i = 0; i < 3; i++) {
-            delete relu_katmanlari_[i];
+            delete relus_[i];
         }
     }
-    if (tam_baglantili_katmanlar_) {
-        for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-            delete tam_baglantili_katmanlar_[i];
+    if (fully_connected_layers_) {
+        for (int i = 0; i < fully_connected_count_; i++) {
+            delete fully_connected_layers_[i];
         }
     }
-    delete[] evrisim_katmanlari_;
-    delete[] relu_katmanlari_;
-    delete[] havuzlama_katmanlari_;
-    delete[] tam_baglantili_katmanlar_;
-    delete[] logitler_;
-    delete[] olasiliklar_;
+    delete[] convolutions_;
+    delete[] relus_;
+    delete[] pools_;
+    delete[] fully_connected_layers_;
+    delete[] logits_;
+    delete[] probabilities_;
 }
 
 void CNN::validate_architecture() const {
-    if (mimari_.input_channels <= 0 || mimari_.input_height <= 0 ||
-        mimari_.input_width <= 0 || mimari_.conv1_filters <= 0 ||
-        mimari_.conv2_filters <= 0 || mimari_.conv3_filters <= 0 ||
-        mimari_.kernel_size <= 0 || mimari_.conv_stride <= 0 ||
-        mimari_.pool_size <= 0 || mimari_.pool_stride <= 0 ||
-        mimari_.fc1_neurons <= 0 || mimari_.output_classes <= 1) {
+    if (architecture_.input_channels <= 0 || architecture_.input_height <= 0 ||
+        architecture_.input_width <= 0 || architecture_.conv1_filters <= 0 ||
+        architecture_.conv2_filters <= 0 || architecture_.conv3_filters <= 0 ||
+        architecture_.kernel_size <= 0 || architecture_.conv_stride <= 0 ||
+        architecture_.pool_size <= 0 || architecture_.pool_stride <= 0 ||
+        architecture_.fc1_neurons <= 0 || architecture_.output_classes <= 1) {
         throw std::invalid_argument("CNN mimarisi gecersiz");
     }
-    if (mimari_.fully_connected_layer_count != 2 &&
-        mimari_.fully_connected_layer_count != 3) {
+    if (architecture_.fully_connected_layer_count != 2 &&
+        architecture_.fully_connected_layer_count != 3) {
         throw std::invalid_argument("FC katman sayisi yalnizca 2 veya 3 olabilir");
     }
-    if (mimari_.fully_connected_layer_count == 3 && mimari_.fc2_neurons <= 0) {
+    if (architecture_.fully_connected_layer_count == 3 && architecture_.fc2_neurons <= 0) {
         throw std::invalid_argument("3 FC mimarisi icin FC2 noron sayisi gerekli");
     }
-    if (mimari_.separate_output_heads && mimari_.output_classes != 36) {
+    if (architecture_.separate_output_heads && architecture_.output_classes != 36) {
         throw std::invalid_argument("Ayri rakam/harf basliklari 10+26=36 sinif gerektirir");
     }
 }
 
-void CNN::stable_softmax(const float* logitler, int sayi, float* probabilities) {
-    float en_buyuk = *logitler;
-    for (int i = 1; i < sayi; i++) {
-        en_buyuk = std::max(en_buyuk, logitler[i]);
+void CNN::stable_softmax(const float* logits, int count, float* probabilities) {
+    float maximum = *logits;
+    for (int i = 1; i < count; i++) {
+        maximum = std::max(maximum, logits[i]);
     }
-    float toplam = 0.0F;
-    for (int i = 0; i < sayi; i++) {
-        probabilities[i] = std::exp(logitler[i] - en_buyuk);
-        toplam += probabilities[i];
+    float sum = 0.0F;
+    for (int i = 0; i < count; i++) {
+        probabilities[i] = std::exp(logits[i] - maximum);
+        sum += probabilities[i];
     }
-    if (toplam <= std::numeric_limits<float>::min()) {
+    if (sum <= std::numeric_limits<float>::min()) {
         throw std::runtime_error("Softmax toplami sifir");
     }
-    for (int i = 0; i < sayi; i++) {
-        probabilities[i] /= toplam;
+    for (int i = 0; i < count; i++) {
+        probabilities[i] /= sum;
     }
 }
 
-const float* CNN::forward(const float* girdi) {
-    if (!girdi) {
+const float* CNN::forward(const float* input) {
+    if (!input) {
         throw std::invalid_argument("CNN girdisi null");
     }
-    const float* aktivasyon = evrisim_katmanlari_[0]->forward(
-        girdi, mimari_.input_height, mimari_.input_width);
-    aktivasyon = relu_katmanlari_[0]->forward(aktivasyon, evrisim_katmanlari_[0]->output_count());
-    aktivasyon = havuzlama_katmanlari_[0]->forward(aktivasyon, evrisim_boyutlari_[0]);
-    aktivasyon = evrisim_katmanlari_[1]->forward(
-        aktivasyon, havuzlama_boyutlari_[0].height, havuzlama_boyutlari_[0].width);
-    aktivasyon = relu_katmanlari_[1]->forward(aktivasyon, evrisim_katmanlari_[1]->output_count());
-    aktivasyon = havuzlama_katmanlari_[1]->forward(aktivasyon, evrisim_boyutlari_[1]);
-    aktivasyon = evrisim_katmanlari_[2]->forward(
-        aktivasyon, havuzlama_boyutlari_[1].height, havuzlama_boyutlari_[1].width);
-    aktivasyon = relu_katmanlari_[2]->forward(aktivasyon, evrisim_katmanlari_[2]->output_count());
+    const float* activation = convolutions_[0]->forward(
+        input, architecture_.input_height, architecture_.input_width);
+    activation = relus_[0]->forward(activation, convolutions_[0]->output_count());
+    activation = pools_[0]->forward(activation, conv_shapes_[0]);
+    activation = convolutions_[1]->forward(
+        activation, pool_shapes_[0].height, pool_shapes_[0].width);
+    activation = relus_[1]->forward(activation, convolutions_[1]->output_count());
+    activation = pools_[1]->forward(activation, conv_shapes_[1]);
+    activation = convolutions_[2]->forward(
+        activation, pool_shapes_[1].height, pool_shapes_[1].width);
+    activation = relus_[2]->forward(activation, convolutions_[2]->output_count());
 
-    if (mimari_.separate_output_heads) {
-        for (int i = 0; i < ortak_katman_sayisi_; i++) {
-            aktivasyon = tam_baglantili_katmanlar_[i]->forward(aktivasyon);
+    if (architecture_.separate_output_heads) {
+        for (int i = 0; i < shared_fully_connected_count_; i++) {
+            activation = fully_connected_layers_[i]->forward(activation);
         }
-        const float* rakam_logitleri =
-            tam_baglantili_katmanlar_[ortak_katman_sayisi_]->forward(aktivasyon);
-        std::memcpy(logitler_, rakam_logitleri, sizeof(float) * 10);
-        const float* harf_logitleri =
-            tam_baglantili_katmanlar_[ortak_katman_sayisi_ + 1]->forward(aktivasyon);
-        std::memcpy(logitler_ + 10, harf_logitleri, sizeof(float) * 26);
-        stable_softmax(logitler_, 10, olasiliklar_);
-        stable_softmax(logitler_ + 10, 26, olasiliklar_ + 10);
-        return olasiliklar_;
+        const float* digit_logits =
+            fully_connected_layers_[shared_fully_connected_count_]->forward(activation);
+        std::memcpy(logits_, digit_logits, sizeof(float) * 10);
+        const float* letter_logits =
+            fully_connected_layers_[shared_fully_connected_count_ + 1]->forward(activation);
+        std::memcpy(logits_ + 10, letter_logits, sizeof(float) * 26);
+        stable_softmax(logits_, 10, probabilities_);
+        stable_softmax(logits_ + 10, 26, probabilities_ + 10);
+        return probabilities_;
     }
-    for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-        aktivasyon = tam_baglantili_katmanlar_[i]->forward(aktivasyon);
+    for (int i = 0; i < fully_connected_count_; i++) {
+        activation = fully_connected_layers_[i]->forward(activation);
     }
-    std::memcpy(logitler_, aktivasyon, sizeof(float) * mimari_.output_classes);
-    stable_softmax(logitler_, mimari_.output_classes, olasiliklar_);
-    return olasiliklar_;
+    std::memcpy(logits_, activation, sizeof(float) * architecture_.output_classes);
+    stable_softmax(logits_, architecture_.output_classes, probabilities_);
+    return probabilities_;
 }
 
-float CNN::backward(int hedef_sinif) {
-    if (hedef_sinif < 0 || hedef_sinif >= mimari_.output_classes) {
+float CNN::backward(int target_class) {
+    if (target_class < 0 || target_class >= architecture_.output_classes) {
         throw std::out_of_range("Hedef sinif model araligi disinda");
     }
-    const float hedef_olasilik = std::max(olasiliklar_[hedef_sinif], 1.0e-12F);
-    const float kayip = -std::log(hedef_olasilik);
-    if (mimari_.separate_output_heads) {
-        const bool rakam_mi = hedef_sinif < 10;
-        const int ofset = rakam_mi ? 0 : 10;
-        const int sayi = rakam_mi ? 10 : 26;
-        const int yerel_hedef = hedef_sinif - ofset;
-        float* cikti_gradyani = new float[sayi];
-        std::memcpy(cikti_gradyani, olasiliklar_ + ofset, sizeof(float) * sayi);
-        cikti_gradyani[yerel_hedef] -= 1.0F;
-        const int baslik_indeksi = ortak_katman_sayisi_ + (rakam_mi ? 0 : 1);
-        float* gradyan = tam_baglantili_katmanlar_[baslik_indeksi]->backward(cikti_gradyani);
-        delete[] cikti_gradyani;
-        if (rakam_mi) {
-            rakam_ornek_sayisi_++;
+    const float target_probability = std::max(probabilities_[target_class], 1.0e-12F);
+    const float loss = -std::log(target_probability);
+    if (architecture_.separate_output_heads) {
+        const bool digit = target_class < 10;
+        const int offset = digit ? 0 : 10;
+        const int count = digit ? 10 : 26;
+        const int local_target = target_class - offset;
+        float* output_gradient = new float[count];
+        std::memcpy(output_gradient, probabilities_ + offset, sizeof(float) * count);
+        output_gradient[local_target] -= 1.0F;
+        const int head_index = shared_fully_connected_count_ + (digit ? 0 : 1);
+        float* gradient = fully_connected_layers_[head_index]->backward(output_gradient);
+        delete[] output_gradient;
+        if (digit) {
+            digit_batch_samples_++;
         } else {
-            harf_ornek_sayisi_++;
+            letter_batch_samples_++;
         }
-        for (int i = ortak_katman_sayisi_ - 1; i >= 0; --i) {
-            gradyan = tam_baglantili_katmanlar_[i]->backward(gradyan);
+        for (int i = shared_fully_connected_count_ - 1; i >= 0; --i) {
+            gradient = fully_connected_layers_[i]->backward(gradient);
         }
-        backward_feature_layers(gradyan);
-        return kayip;
+        ozellikleri_geri_yay(gradient);
+        return loss;
     }
-    float* cikti_gradyani = new float[mimari_.output_classes];
-    std::memcpy(cikti_gradyani, olasiliklar_, sizeof(float) * mimari_.output_classes);
-    cikti_gradyani[hedef_sinif] -= 1.0F;
+    float* output_gradient = new float[architecture_.output_classes];
+    std::memcpy(output_gradient, probabilities_, sizeof(float) * architecture_.output_classes);
+    output_gradient[target_class] -= 1.0F;
 
-    float* gradyan = tam_baglantili_katmanlar_[tam_baglantili_katman_sayisi_ - 1]->backward(cikti_gradyani);
-    delete[] cikti_gradyani;
-    for (int i = tam_baglantili_katman_sayisi_ - 2; i >= 0; --i) {
-        gradyan = tam_baglantili_katmanlar_[i]->backward(gradyan);
+    float* gradient = fully_connected_layers_[fully_connected_count_ - 1]->backward(output_gradient);
+    delete[] output_gradient;
+    for (int i = fully_connected_count_ - 2; i >= 0; --i) {
+        gradient = fully_connected_layers_[i]->backward(gradient);
     }
-    backward_feature_layers(gradyan);
-    return kayip;
+    ozellikleri_geri_yay(gradient);
+    return loss;
 }
 
 // Ortak evrisim, ReLU ve pooling katmanlarinda geriye dogru ilerle.
-void CNN::backward_feature_layers(float* gradyan) {
-    gradyan = relu_katmanlari_[2]->backward(gradyan);
-    gradyan = evrisim_katmanlari_[2]->backward(gradyan);
-    gradyan = havuzlama_katmanlari_[1]->backward(gradyan);
-    gradyan = relu_katmanlari_[1]->backward(gradyan);
-    gradyan = evrisim_katmanlari_[1]->backward(gradyan);
-    gradyan = havuzlama_katmanlari_[0]->backward(gradyan);
-    gradyan = relu_katmanlari_[0]->backward(gradyan);
-    evrisim_katmanlari_[0]->backward(gradyan);
+void CNN::ozellikleri_geri_yay(float* gradient) {
+    gradient = relus_[2]->backward(gradient);
+    gradient = convolutions_[2]->backward(gradient);
+    gradient = pools_[1]->backward(gradient);
+    gradient = relus_[1]->backward(gradient);
+    gradient = convolutions_[1]->backward(gradient);
+    gradient = pools_[0]->backward(gradient);
+    gradient = relus_[0]->backward(gradient);
+    convolutions_[0]->backward(gradient);
 }
 
 void CNN::zero_grad() {
     for (int i = 0; i < 3; i++) {
-        evrisim_katmanlari_[i]->zero_grad();
+        convolutions_[i]->zero_grad();
     }
-    for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-        tam_baglantili_katmanlar_[i]->zero_grad();
+    for (int i = 0; i < fully_connected_count_; i++) {
+        fully_connected_layers_[i]->zero_grad();
     }
-    rakam_ornek_sayisi_ = 0;
-    harf_ornek_sayisi_ = 0;
+    digit_batch_samples_ = 0;
+    letter_batch_samples_ = 0;
 }
 
-void CNN::step(float ogrenme_orani, int grup_boyutu) {
+void CNN::step(float learning_rate, int batch_size) {
     for (int i = 0; i < 3; i++) {
-        evrisim_katmanlari_[i]->step(ogrenme_orani, grup_boyutu);
+        convolutions_[i]->step(learning_rate, batch_size);
     }
-    for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-        int bolen = grup_boyutu;
-        if (mimari_.separate_output_heads && i >= ortak_katman_sayisi_) {
-            bolen = i == ortak_katman_sayisi_
-                ? rakam_ornek_sayisi_ : harf_ornek_sayisi_;
-            if (bolen == 0) {
+    for (int i = 0; i < fully_connected_count_; i++) {
+        int divisor = batch_size;
+        if (architecture_.separate_output_heads && i >= shared_fully_connected_count_) {
+            divisor = i == shared_fully_connected_count_
+                ? digit_batch_samples_ : letter_batch_samples_;
+            if (divisor == 0) {
                 continue;
             }
         }
-        tam_baglantili_katmanlar_[i]->step(ogrenme_orani, bolen);
+        fully_connected_layers_[i]->step(learning_rate, divisor);
     }
 }
 
-void CNN::copy_parameters_from(const CNN& diger) {
-    if (tam_baglantili_katman_sayisi_ != diger.tam_baglantili_katman_sayisi_ ||
-        mimari_.output_classes != diger.mimari_.output_classes ||
-        mimari_.separate_output_heads != diger.mimari_.separate_output_heads) {
+void CNN::copy_parameters_from(const CNN& other) {
+    if (fully_connected_count_ != other.fully_connected_count_ ||
+        architecture_.output_classes != other.architecture_.output_classes ||
+        architecture_.separate_output_heads != other.architecture_.separate_output_heads) {
         throw std::invalid_argument("CNN mimarileri parametre kopyasi icin uyusmuyor");
     }
     for (int i = 0; i < 3; i++) {
-        evrisim_katmanlari_[i]->copy_parameters_from(*diger.evrisim_katmanlari_[i]);
+        convolutions_[i]->copy_parameters_from(*other.convolutions_[i]);
     }
-    for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-        tam_baglantili_katmanlar_[i]->copy_parameters_from(*diger.tam_baglantili_katmanlar_[i]);
+    for (int i = 0; i < fully_connected_count_; i++) {
+        fully_connected_layers_[i]->copy_parameters_from(*other.fully_connected_layers_[i]);
     }
 }
 
-void CNN::add_gradients_from(const CNN& diger) {
-    if (tam_baglantili_katman_sayisi_ != diger.tam_baglantili_katman_sayisi_ ||
-        mimari_.output_classes != diger.mimari_.output_classes ||
-        mimari_.separate_output_heads != diger.mimari_.separate_output_heads) {
+void CNN::add_gradients_from(const CNN& other) {
+    if (fully_connected_count_ != other.fully_connected_count_ ||
+        architecture_.output_classes != other.architecture_.output_classes ||
+        architecture_.separate_output_heads != other.architecture_.separate_output_heads) {
         throw std::invalid_argument("CNN mimarileri gradient birlestirme icin uyusmuyor");
     }
     for (int i = 0; i < 3; i++) {
-        evrisim_katmanlari_[i]->add_gradients_from(*diger.evrisim_katmanlari_[i]);
+        convolutions_[i]->add_gradients_from(*other.convolutions_[i]);
     }
-    for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-        tam_baglantili_katmanlar_[i]->add_gradients_from(*diger.tam_baglantili_katmanlar_[i]);
+    for (int i = 0; i < fully_connected_count_; i++) {
+        fully_connected_layers_[i]->add_gradients_from(*other.fully_connected_layers_[i]);
     }
-    rakam_ornek_sayisi_ += diger.rakam_ornek_sayisi_;
-    harf_ornek_sayisi_ += diger.harf_ornek_sayisi_;
+    digit_batch_samples_ += other.digit_batch_samples_;
+    letter_batch_samples_ += other.letter_batch_samples_;
 }
 
-int CNN::predicted_class_for_target(int hedef_sinif) const {
-    if (hedef_sinif < 0 || hedef_sinif >= mimari_.output_classes) {
+int CNN::predicted_class_for_target(int target_class) const {
+    if (target_class < 0 || target_class >= architecture_.output_classes) {
         throw std::out_of_range("Hedef sinif model araligi disinda");
     }
-    const int begin = mimari_.separate_output_heads && hedef_sinif >= 10 ? 10 : 0;
-    const int end = mimari_.separate_output_heads
-        ? (hedef_sinif >= 10 ? 36 : 10) : mimari_.output_classes;
-    int tahmin = begin;
+    const int begin = architecture_.separate_output_heads && target_class >= 10 ? 10 : 0;
+    const int end = architecture_.separate_output_heads
+        ? (target_class >= 10 ? 36 : 10) : architecture_.output_classes;
+    int prediction = begin;
     for (int c = begin + 1; c < end; c++) {
-        if (olasiliklar_[c] > olasiliklar_[tahmin]) {
-            tahmin = c;
+        if (probabilities_[c] > probabilities_[prediction]) {
+            prediction = c;
         }
     }
-    return tahmin;
+    return prediction;
 }
 
-Prediction* CNN::predict(const float* girdi) {
-    const float* sonuc = forward(girdi);
-    Prediction* tahmin = new Prediction(mimari_.output_classes);
-    std::memcpy(tahmin->probabilities, sonuc,
-                sizeof(float) * mimari_.output_classes);
-    tahmin->class_index = 0;
-    tahmin->probability = sonuc[0];
-    for (int i = 1; i < mimari_.output_classes; i++) {
-        if (sonuc[i] > tahmin->probability) {
-            tahmin->class_index = i;
-            tahmin->probability = sonuc[i];
+Prediction* CNN::predict(const float* input) {
+    const float* result = forward(input);
+    Prediction* prediction = new Prediction(architecture_.output_classes);
+    std::memcpy(prediction->probabilities, result,
+                sizeof(float) * architecture_.output_classes);
+    prediction->class_index = 0;
+    prediction->probability = result[0];
+    for (int i = 1; i < architecture_.output_classes; i++) {
+        if (result[i] > prediction->probability) {
+            prediction->class_index = i;
+            prediction->probability = result[i];
         }
     }
-    return tahmin;
+    return prediction;
 }
 
 ConvolutionLayer* CNN::convolution(int index) {
     if (index < 0 || index >= 3) {
         throw std::out_of_range("Convolution indeksi gecersiz");
     }
-    return evrisim_katmanlari_[index];
+    return convolutions_[index];
 }
 
 const float* CNN::feature_maps(int index) const {
     if (index < 0 || index >= 3) {
         throw std::out_of_range("Feature map indeksi gecersiz");
     }
-    return relu_katmanlari_[index]->output();
+    return relus_[index]->output();
 }
 
 TensorShape CNN::feature_map_shape(int index) const {
     if (index < 0 || index >= 3) {
         throw std::out_of_range("Feature map indeksi gecersiz");
     }
-    return evrisim_boyutlari_[index];
+    return conv_shapes_[index];
 }
 
 FullyConnectedLayer* CNN::fully_connected(int index) {
-    if (index < 0 || index >= tam_baglantili_katman_sayisi_) {
+    if (index < 0 || index >= fully_connected_count_) {
         throw std::out_of_range("FC indeksi gecersiz");
     }
-    return tam_baglantili_katmanlar_[index];
+    return fully_connected_layers_[index];
 }
 
-void CNN::save(const std::string& dosya_yolu, const std::string* sinif_adlari,
-               int sinif_adi_sayisi, const std::string& on_isleme) const {
-    if (!sinif_adlari || sinif_adi_sayisi != mimari_.output_classes) {
+void CNN::save(const std::string& path, const std::string* class_names,
+               int class_name_count, const std::string& preprocessing) const {
+    if (!class_names || class_name_count != architecture_.output_classes) {
         throw std::invalid_argument("Sinif adlari model cikis sayisiyla ayni olmali");
     }
-    std::ofstream dosya_akisi(dosya_yolu, std::ios::binary);
-    if (!dosya_akisi) {
-        throw std::runtime_error("Model dosyasi olusturulamadi: " + dosya_yolu);
+    std::ofstream stream(path, std::ios::binary);
+    if (!stream) {
+        throw std::runtime_error("Model dosyasi olusturulamadi: " + path);
     }
-    dosya_akisi.write(kModelMagicV2, sizeof(kModelMagicV2));
-    const int degerler[] = {
-        mimari_.input_channels, mimari_.input_height, mimari_.input_width,
-        mimari_.conv1_filters, mimari_.conv2_filters, mimari_.conv3_filters,
-        mimari_.kernel_size, mimari_.conv_stride, mimari_.conv_padding,
-        mimari_.pool_size, mimari_.pool_stride,
-        mimari_.fully_connected_layer_count, mimari_.fc1_neurons,
-        mimari_.fc2_neurons, mimari_.output_classes,
-        mimari_.separate_output_heads ? 1 : 0
+    stream.write(kModelMagicV2, sizeof(kModelMagicV2));
+    const int values[] = {
+        architecture_.input_channels, architecture_.input_height, architecture_.input_width,
+        architecture_.conv1_filters, architecture_.conv2_filters, architecture_.conv3_filters,
+        architecture_.kernel_size, architecture_.conv_stride, architecture_.conv_padding,
+        architecture_.pool_size, architecture_.pool_stride,
+        architecture_.fully_connected_layer_count, architecture_.fc1_neurons,
+        architecture_.fc2_neurons, architecture_.output_classes,
+        architecture_.separate_output_heads ? 1 : 0
     };
     for (int i = 0; i < 16; i++) {
-        write_int(dosya_akisi, degerler[i]);
+        write_int(stream, values[i]);
     }
-    write_string(dosya_akisi, on_isleme);
-    write_int(dosya_akisi, sinif_adi_sayisi);
-    for (int i = 0; i < sinif_adi_sayisi; i++) {
-        write_string(dosya_akisi, sinif_adlari[i]);
+    write_string(stream, preprocessing);
+    write_int(stream, class_name_count);
+    for (int i = 0; i < class_name_count; i++) {
+        write_string(stream, class_names[i]);
     }
     for (int i = 0; i < 3; i++) {
-        evrisim_katmanlari_[i]->write(dosya_akisi);
+        convolutions_[i]->write(stream);
     }
-    for (int i = 0; i < tam_baglantili_katman_sayisi_; i++) {
-        tam_baglantili_katmanlar_[i]->write(dosya_akisi);
+    for (int i = 0; i < fully_connected_count_; i++) {
+        fully_connected_layers_[i]->write(stream);
     }
-    if (!dosya_akisi) {
+    if (!stream) {
         throw std::runtime_error("Model dosyasi yazilirken hata olustu");
     }
 }
 
-CNN* CNN::load(const std::string& dosya_yolu, std::string*& sinif_adlari,
-               int& sinif_adi_sayisi, std::string& on_isleme) {
-    sinif_adlari = nullptr;
-    sinif_adi_sayisi = 0;
-    std::ifstream dosya_akisi(dosya_yolu, std::ios::binary);
-    if (!dosya_akisi) {
-        throw std::runtime_error("Model dosyasi acilamadi: " + dosya_yolu);
+CNN* CNN::load(const std::string& path, std::string*& class_names,
+               int& class_name_count, std::string& preprocessing) {
+    class_names = nullptr;
+    class_name_count = 0;
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        throw std::runtime_error("Model dosyasi acilamadi: " + path);
     }
     char magic[sizeof(kModelMagicV1)]{};
-    dosya_akisi.read(magic, sizeof(magic));
-    const bool surum1 = std::memcmp(magic, kModelMagicV1, sizeof(magic)) == 0;
-    const bool surum2 = std::memcmp(magic, kModelMagicV2, sizeof(magic)) == 0;
-    if (!surum1 && !surum2) {
+    stream.read(magic, sizeof(magic));
+    const bool version1 = std::memcmp(magic, kModelMagicV1, sizeof(magic)) == 0;
+    const bool version2 = std::memcmp(magic, kModelMagicV2, sizeof(magic)) == 0;
+    if (!version1 && !version2) {
         throw std::runtime_error("Taninmayan model dosyasi");
     }
     Architecture architecture;
-    int* alanlar[] = {
+    int* fields[] = {
         &architecture.input_channels, &architecture.input_height, &architecture.input_width,
         &architecture.conv1_filters, &architecture.conv2_filters, &architecture.conv3_filters,
         &architecture.kernel_size, &architecture.conv_stride, &architecture.conv_padding,
@@ -527,36 +527,36 @@ CNN* CNN::load(const std::string& dosya_yolu, std::string*& sinif_adlari,
         &architecture.fc2_neurons, &architecture.output_classes
     };
     for (int i = 0; i < 15; i++) {
-        *alanlar[i] = read_int(dosya_akisi);
+        *fields[i] = read_int(stream);
     }
-    architecture.separate_output_heads = surum2 ? read_int(dosya_akisi) != 0 : false;
-    on_isleme = read_string(dosya_akisi);
-    sinif_adi_sayisi = read_int(dosya_akisi);
-    if (sinif_adi_sayisi != architecture.output_classes) {
+    architecture.separate_output_heads = version2 ? read_int(stream) != 0 : false;
+    preprocessing = read_string(stream);
+    class_name_count = read_int(stream);
+    if (class_name_count != architecture.output_classes) {
         throw std::runtime_error("Model sinif eslemesi bozuk");
     }
-    sinif_adlari = new std::string[sinif_adi_sayisi];
+    class_names = new std::string[class_name_count];
     try {
-        for (int i = 0; i < sinif_adi_sayisi; i++) {
-            sinif_adlari[i] = read_string(dosya_akisi);
+        for (int i = 0; i < class_name_count; i++) {
+            class_names[i] = read_string(stream);
         }
-        CNN* ag = new CNN(architecture, 1U);
+        CNN* model = new CNN(architecture, 1U);
         try {
             for (int i = 0; i < 3; i++) {
-                ag->evrisim_katmanlari_[i]->read(dosya_akisi);
+                model->convolutions_[i]->read(stream);
             }
-            for (int i = 0; i < ag->tam_baglantili_katman_sayisi_; i++) {
-                ag->tam_baglantili_katmanlar_[i]->read(dosya_akisi);
+            for (int i = 0; i < model->fully_connected_count_; i++) {
+                model->fully_connected_layers_[i]->read(stream);
             }
         } catch (...) {
-            delete ag;
+            delete model;
             throw;
         }
-        return ag;
+        return model;
     } catch (...) {
-        delete[] sinif_adlari;
-        sinif_adlari = nullptr;
-        sinif_adi_sayisi = 0;
+        delete[] class_names;
+        class_names = nullptr;
+        class_name_count = 0;
         throw;
     }
 }
