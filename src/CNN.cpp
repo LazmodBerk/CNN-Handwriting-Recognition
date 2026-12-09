@@ -318,7 +318,7 @@ float CNN::backward(int target_class) {
         for (int i = shared_fully_connected_count_ - 1; i >= 0; --i) {
             gradient = fully_connected_layers_[i]->backward(gradient);
         }
-        ozellikleri_geri_yay(gradient);
+        backward_feature_layers(gradient);
         return loss;
     }
     float* output_gradient = new float[architecture_.output_classes];
@@ -330,12 +330,12 @@ float CNN::backward(int target_class) {
     for (int i = fully_connected_count_ - 2; i >= 0; --i) {
         gradient = fully_connected_layers_[i]->backward(gradient);
     }
-    ozellikleri_geri_yay(gradient);
+    backward_feature_layers(gradient);
     return loss;
 }
 
 // Ortak evrisim, ReLU ve pooling katmanlarinda geriye dogru ilerle.
-void CNN::ozellikleri_geri_yay(float* gradient) {
+void CNN::backward_feature_layers(float* gradient) {
     gradient = relus_[2]->backward(gradient);
     gradient = convolutions_[2]->backward(gradient);
     gradient = pools_[1]->backward(gradient);
