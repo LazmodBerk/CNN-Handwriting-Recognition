@@ -7,9 +7,12 @@
 
 namespace handwriting {
 
+using std::atomic;
+using std::string;
+
 class CudaTrainer {
 public:
-    static bool is_available(std::string& device_name, std::string& reason);
+    static bool is_available(string& device_name, string& reason);
 
     static EpochReport* train(CNN& model, Dataset& training,
                               const Dataset* validation,
@@ -19,7 +22,7 @@ public:
                               void* epoch_context = nullptr,
                               TrainingProgressCallback progress_callback = nullptr,
                               void* progress_context = nullptr,
-                              const std::atomic<bool>* cancel_requested = nullptr);
+                              const atomic<bool>* cancel_requested = nullptr);
 };
 
 }  // namespace handwriting

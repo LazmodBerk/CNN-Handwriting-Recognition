@@ -6,10 +6,14 @@
 
 namespace handwriting {
 
+using std::istream;
+using std::mt19937;
+using std::ostream;
+
 class ConvolutionLayer {
 public:
     ConvolutionLayer(int input_channels, int output_channels, int kernel_size,
-                     int stride, int padding, std::mt19937& generator);
+                     int stride, int padding, mt19937& generator);
     ~ConvolutionLayer();
 
     ConvolutionLayer(const ConvolutionLayer&) = delete;
@@ -39,8 +43,8 @@ public:
     const float* biases() const { return biases_; }
     const float* weight_gradients() const { return weight_gradients_; }
 
-    void write(std::ostream& stream) const;
-    void read(std::istream& stream);
+    void write(ostream& stream) const;
+    void read(istream& stream);
 
 private:
     int input_channels_;

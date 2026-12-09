@@ -13,6 +13,8 @@
 
 using namespace handwriting;
 
+using namespace std;
+
 namespace {
 
 Dataset* load_sources(const DatasetSource* sources, int count, int classes) {
@@ -34,44 +36,44 @@ Dataset* load_sources(const DatasetSource* sources, int count, int classes) {
 }
 
 void print_epoch(const EpochReport& report, void*) {
-    std::cout << "Epoch " << report.epoch
-              << " train_loss=" << std::fixed << std::setprecision(6) << report.training_loss
-              << " train_acc=" << std::setprecision(2) << report.training_accuracy << "%"
-              << " val_loss=" << std::setprecision(6) << report.validation_loss
-              << " val_acc=" << std::setprecision(2) << report.validation_accuracy << "%\n";
+    cout << "Epoch " << report.epoch
+              << " train_loss=" << fixed << setprecision(6) << report.training_loss
+              << " train_acc=" << setprecision(2) << report.training_accuracy << "%"
+              << " val_loss=" << setprecision(6) << report.validation_loss
+              << " val_acc=" << setprecision(2) << report.validation_accuracy << "%\n";
 }
 
 void print_metrics(const char* title, const Metrics& metrics) {
-    std::cout << title << ": loss=" << metrics.loss
+    cout << title << ": loss=" << metrics.loss
               << " accuracy=" << metrics.accuracy << "%\n";
-    std::cout << "Confusion matrix (satir=gercek, sutun=tahmin):\n";
+    cout << "Confusion matrix (satir=gercek, sutun=tahmin):\n";
     for (int row = 0; row < metrics.class_count; row++) {
         for (int col = 0; col < metrics.class_count; col++) {
-            std::cout << metrics.confusion_matrix[
-                static_cast<std::size_t>(row) * metrics.class_count + col];
+            cout << metrics.confusion_matrix[
+                static_cast<size_t>(row) * metrics.class_count + col];
             if (col + 1 < metrics.class_count) {
-                std::cout << ' ';
+                cout << ' ';
             }
         }
-        std::cout << '\n';
+        cout << '\n';
     }
 }
 
-int train_command(const std::string& config_path) {
+int train_command(const string& config_path) {
     AppConfig* config = load_config(config_path);
     Dataset* all_training = nullptr;
     Dataset* training = nullptr;
     Dataset* validation = nullptr;
     Dataset* test = nullptr;
-    std::string* class_names = nullptr;
+    string* class_names = nullptr;
     CNN* model = nullptr;
     EpochReport* reports = nullptr;
     try {
         if (config->training_source_count == 0) {
-            throw std::runtime_error("Config en az bir train_source icermeli");
+            throw runtime_error("Config en az bir train_source icermeli");
         }
         if (config->class_names_path.empty()) {
-            throw std::runtime_error("Config class_names dosyasini belirtmeli");
+            throw runtime_error("Config class_names dosyasini belirtmeli");
         }
         all_training = load_sources(config->training_sources,
                                     config->training_source_count,
@@ -105,8 +107,8 @@ int train_command(const std::string& config_path) {
                     config->architecture.output_classes,
                     "28x28 grayscale [0,1]; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
         save_training_history(config->history_path, reports, report_count);
-        std::cout << "Model kaydedildi: " << config->model_path << '\n';
-        std::cout << "Egitim gecmisi kaydedildi: " << config->history_path << '\n';
+        cout << "Model kaydedildi: " << config->model_path << '\n';
+        cout << "Egitim gecmisi kaydedildi: " << config->history_path << '\n';
         if (test && !test->empty()) {
             Metrics* metrics = Trainer::evaluate(*model, *test);
             print_metrics("Test", *metrics);
@@ -133,16 +135,16 @@ int train_command(const std::string& config_path) {
     }
 }
 
-int test_command(const std::string& model_path, const std::string& config_path) {
+int test_command(const string& model_path, const string& config_path) {
     AppConfig* config = load_config(config_path);
     Dataset* all = nullptr;
     Dataset* training = nullptr;
     Dataset* validation = nullptr;
     Dataset* test = nullptr;
     CNN* model = nullptr;
-    std::string* class_names = nullptr;
+    string* class_names = nullptr;
     int class_count = 0;
-    std::string preprocessing;
+    string preprocessing;
     try {
         model = CNN::load(model_path, class_names, class_count, preprocessing);
         if (config->test_source_count > 0) {
@@ -178,17 +180,17 @@ int test_command(const std::string& model_path, const std::string& config_path) 
     }
 }
 
-int feature_command(const std::string& model_path, const std::string& config_path,
-                    std::size_t sample_index, const std::string& output_directory) {
+int feature_command(const string& model_path, const string& config_path,
+                    size_t sample_index, const string& output_directory) {
     AppConfig* config = load_config(config_path);
     Dataset* all = nullptr;
     Dataset* training = nullptr;
     Dataset* validation = nullptr;
     Dataset* test = nullptr;
     CNN* model = nullptr;
-    std::string* class_names = nullptr;
+    string* class_names = nullptr;
     int class_count = 0;
-    std::string preprocessing;
+    string preprocessing;
     try {
         model = CNN::load(model_path, class_names, class_count, preprocessing);
         all = load_sources(config->training_sources, config->training_source_count,
@@ -197,14 +199,14 @@ int feature_command(const std::string& model_path, const std::string& config_pat
                                 config->training.shuffle_seed,
                                 training, validation, test);
         if (sample_index >= test->size()) {
-            throw std::out_of_range("Feature map ornek indeksi test setinin disinda");
+            throw out_of_range("Feature map ornek indeksi test setinin disinda");
         }
         model->forward(test->image(sample_index));
         const int predicted_class =
             model->predicted_class_for_target(test->label(sample_index));
         FeatureMapExporter::export_all(*model, output_directory, "sample_" +
-                                       std::to_string(sample_index));
-        std::cout << "Gercek sinif: " << class_names[test->label(sample_index)]
+                                       to_string(sample_index));
+        cout << "Gercek sinif: " << class_names[test->label(sample_index)]
                   << " | Tahmin: " << class_names[predicted_class]
                   << " | Feature map klasoru: " << output_directory << '\n';
         delete all; delete training; delete validation; delete test;
@@ -218,7 +220,7 @@ int feature_command(const std::string& model_path, const std::string& config_pat
 }
 
 void usage() {
-    std::cout << "Kullanim:\n"
+    cout << "Kullanim:\n"
               << "  handwriting_cnn train <config.ini>\n"
               << "  handwriting_cnn test <model.bin> <config.ini>\n"
               << "  handwriting_cnn train-all\n"
@@ -234,7 +236,7 @@ int main(int argc, char** argv) {
         if (argc < 2) {
             return run_drawing_ui("");
         }
-        const std::string command = argv[1];
+        const string command = argv[1];
         if (command == "train" && argc == 3) {
             return train_command(argv[2]);
         }
@@ -250,15 +252,15 @@ int main(int argc, char** argv) {
         }
         if (command == "features" && argc == 6) {
             return feature_command(argv[2], argv[3],
-                                   static_cast<std::size_t>(std::stoull(argv[4])), argv[5]);
+                                   static_cast<size_t>(stoull(argv[4])), argv[5]);
         }
         if (command == "gui") {
             return run_drawing_ui(argc >= 3 ? argv[2] : "");
         }
         usage();
         return EXIT_FAILURE;
-    } catch (const std::exception& error) {
-        std::cerr << "HATA: " << error.what() << '\n';
+    } catch (const exception& error) {
+        cerr << "HATA: " << error.what() << '\n';
         return EXIT_FAILURE;
     }
 }

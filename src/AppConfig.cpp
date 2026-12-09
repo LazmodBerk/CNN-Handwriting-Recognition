@@ -6,58 +6,60 @@
 #include <stdexcept>
 
 namespace handwriting {
+
+using namespace std;
 namespace {
 
-std::string trim(const std::string& text) {
-    std::size_t first = 0;
-    while (first < text.size() && std::isspace(static_cast<unsigned char>(text[first]))) {
+string trim(const string& text) {
+    size_t first = 0;
+    while (first < text.size() && isspace(static_cast<unsigned char>(text[first]))) {
         ++first;
     }
-    std::size_t last = text.size();
-    while (last > first && std::isspace(static_cast<unsigned char>(text[last - 1]))) {
+    size_t last = text.size();
+    while (last > first && isspace(static_cast<unsigned char>(text[last - 1]))) {
         --last;
     }
     return text.substr(first, last - first);
 }
 
-std::string resolve_path(const std::filesystem::path& base, const std::string& value) {
+string resolve_path(const filesystem::path& base, const string& value) {
     if (value.empty()) {
         return value;
     }
-    const std::filesystem::path path(value);
+    const filesystem::path path(value);
     return (path.is_absolute() ? path : base / path).lexically_normal().string();
 }
 
-DatasetSource parse_source(const std::string& value, const std::filesystem::path& base) {
-    std::string fields[6];
+DatasetSource parse_source(const string& value, const filesystem::path& base) {
+    string fields[6];
     int field_count = 0;
-    std::size_t start = 0;
+    size_t start = 0;
     while (start <= value.size() && field_count < 6) {
-        const std::size_t separator = value.find(';', start);
+        const size_t separator = value.find(';', start);
         fields[field_count++] = trim(value.substr(start,
-            separator == std::string::npos ? std::string::npos : separator - start));
-        if (separator == std::string::npos) {
+            separator == string::npos ? string::npos : separator - start));
+        if (separator == string::npos) {
             break;
         }
         start = separator + 1;
     }
     if (field_count < 2) {
-        throw std::runtime_error("Dataset source: images;labels;base;offset;orientation;limit olmali");
+        throw runtime_error("Dataset source: images;labels;base;offset;orientation;limit olmali");
     }
     DatasetSource source;
     source.images_path = resolve_path(base, fields[0]);
     source.labels_path = resolve_path(base, fields[1]);
     if (field_count > 2 && !fields[2].empty()) {
-        source.label_base = std::stoi(fields[2]);
+        source.label_base = stoi(fields[2]);
     }
     if (field_count > 3 && !fields[3].empty()) {
-        source.class_offset = std::stoi(fields[3]);
+        source.class_offset = stoi(fields[3]);
     }
     if (field_count > 4 && !fields[4].empty()) {
         source.orientation = parse_orientation(fields[4]);
     }
     if (field_count > 5 && !fields[5].empty()) {
-        source.limit = static_cast<std::size_t>(std::stoull(fields[5]));
+        source.limit = static_cast<size_t>(stoull(fields[5]));
     }
     return source;
 }
@@ -101,89 +103,89 @@ void AppConfig::add_test_source(const DatasetSource& source) {
     append_source(test_sources, test_source_count, source);
 }
 
-AppConfig* load_config(const std::string& path) {
-    std::ifstream stream(path);
+AppConfig* load_config(const string& path) {
+    ifstream stream(path);
     if (!stream) {
-        throw std::runtime_error("Yapilandirma dosyasi acilamadi: " + path);
+        throw runtime_error("Yapilandirma dosyasi acilamadi: " + path);
     }
-    const std::filesystem::path base = std::filesystem::absolute(path).parent_path();
+    const filesystem::path base = filesystem::absolute(path).parent_path();
     AppConfig* config = new AppConfig();
-    std::string line;
+    string line;
     int line_number = 0;
     try {
-        while (std::getline(stream, line)) {
+        while (getline(stream, line)) {
             ++line_number;
             line = trim(line);
             if (line.empty() || line[0] == '#' || line[0] == ';') {
                 continue;
             }
-            const std::size_t equals = line.find('=');
-            if (equals == std::string::npos) {
-                throw std::runtime_error("Config satirinda '=' yok: " + std::to_string(line_number));
+            const size_t equals = line.find('=');
+            if (equals == string::npos) {
+                throw runtime_error("Config satirinda '=' yok: " + to_string(line_number));
             }
-            const std::string key = trim(line.substr(0, equals));
-            const std::string value = trim(line.substr(equals + 1));
+            const string key = trim(line.substr(0, equals));
+            const string value = trim(line.substr(equals + 1));
             Architecture& a = config->architecture;
             TrainingOptions& t = config->training;
             if (key == "conv1_filters") {
-                a.conv1_filters = std::stoi(value);
+                a.conv1_filters = stoi(value);
             }
             else if (key == "conv2_filters") {
-                a.conv2_filters = std::stoi(value);
+                a.conv2_filters = stoi(value);
             }
             else if (key == "conv3_filters") {
-                a.conv3_filters = std::stoi(value);
+                a.conv3_filters = stoi(value);
             }
             else if (key == "kernel_size") {
-                a.kernel_size = std::stoi(value);
+                a.kernel_size = stoi(value);
             }
             else if (key == "conv_stride") {
-                a.conv_stride = std::stoi(value);
+                a.conv_stride = stoi(value);
             }
             else if (key == "conv_padding") {
-                a.conv_padding = std::stoi(value);
+                a.conv_padding = stoi(value);
             }
             else if (key == "pool_size") {
-                a.pool_size = std::stoi(value);
+                a.pool_size = stoi(value);
             }
             else if (key == "pool_stride") {
-                a.pool_stride = std::stoi(value);
+                a.pool_stride = stoi(value);
             }
             else if (key == "fully_connected_layers") {
-                a.fully_connected_layer_count = std::stoi(value);
+                a.fully_connected_layer_count = stoi(value);
             }
             else if (key == "fc1_neurons") {
-                a.fc1_neurons = std::stoi(value);
+                a.fc1_neurons = stoi(value);
             }
             else if (key == "fc2_neurons") {
-                a.fc2_neurons = std::stoi(value);
+                a.fc2_neurons = stoi(value);
             }
             else if (key == "output_classes") {
-                a.output_classes = std::stoi(value);
+                a.output_classes = stoi(value);
             }
             else if (key == "separate_output_heads") {
                 a.separate_output_heads = value == "1" || value == "true" || value == "yes";
             }
             else if (key == "epochs") {
-                t.epochs = std::stoi(value);
+                t.epochs = stoi(value);
             }
             else if (key == "batch_size") {
-                t.batch_size = std::stoi(value);
+                t.batch_size = stoi(value);
             }
             else if (key == "cpu_threads") {
-                t.cpu_threads = std::stoi(value);
+                t.cpu_threads = stoi(value);
             }
             else if (key == "learning_rate") {
-                t.learning_rate = std::stof(value);
+                t.learning_rate = stof(value);
             }
             else if (key == "shuffle_seed") {
-                t.shuffle_seed = static_cast<std::uint32_t>(std::stoul(value));
+                t.shuffle_seed = static_cast<uint32_t>(stoul(value));
             }
             else if (key == "validation_ratio") {
-                config->validation_ratio = std::stof(value);
+                config->validation_ratio = stof(value);
             }
             else if (key == "test_ratio") {
-                config->test_ratio = std::stof(value);
+                config->test_ratio = stof(value);
             }
             else if (key == "class_names") {
                 config->class_names_path = resolve_path(base, value);
@@ -203,7 +205,7 @@ AppConfig* load_config(const std::string& path) {
             else if (key == "test_source") {
                 config->add_test_source(parse_source(value, base));
             }
-            else throw std::runtime_error("Bilinmeyen config anahtari: " + key);
+            else throw runtime_error("Bilinmeyen config anahtari: " + key);
         }
     } catch (...) {
         delete config;

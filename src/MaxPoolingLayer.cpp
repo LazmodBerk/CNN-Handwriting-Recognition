@@ -6,11 +6,13 @@
 
 namespace handwriting {
 
+using namespace std;
+
 MaxPoolingLayer::MaxPoolingLayer(int pool_size, int stride)
     : pool_size_(pool_size), stride_(stride), output_(nullptr),
       maximum_indices_(nullptr), input_gradient_(nullptr) {
     if (pool_size <= 0 || stride <= 0) {
-        throw std::invalid_argument("Gecersiz pooling boyutu");
+        throw invalid_argument("Gecersiz pooling boyutu");
     }
 }
 
@@ -27,13 +29,13 @@ void MaxPoolingLayer::release_buffers() {
 
 const float* MaxPoolingLayer::forward(const float* input, const TensorShape& input_shape) {
     if (!input || input_shape.elements() == 0) {
-        throw std::invalid_argument("Pooling girdisi gecersiz");
+        throw invalid_argument("Pooling girdisi gecersiz");
     }
     TensorShape next(input_shape.channels,
                      (input_shape.height - pool_size_) / stride_ + 1,
                      (input_shape.width - pool_size_) / stride_ + 1);
     if (next.height <= 0 || next.width <= 0) {
-        throw std::invalid_argument("Pooling cikisi gecersiz");
+        throw invalid_argument("Pooling cikisi gecersiz");
     }
     if (!output_ || input_shape.channels != input_shape_.channels ||
         input_shape.height != input_shape_.height || input_shape.width != input_shape_.width) {
@@ -66,7 +68,7 @@ const float* MaxPoolingLayer::forward(const float* input, const TensorShape& inp
                         }
                     }
                 }
-                const std::size_t output_offset = chw_index(
+                const size_t output_offset = chw_index(
                     c, output_row, output_col, output_shape_.height, output_shape_.width);
                 output_data[output_offset] = maximum;
                 max_index_data[output_offset] = selected;
@@ -78,10 +80,10 @@ const float* MaxPoolingLayer::forward(const float* input, const TensorShape& inp
 
 float* MaxPoolingLayer::backward(const float* output_gradient) {
     if (!output_gradient || !maximum_indices_) {
-        throw std::logic_error("Pooling backward once forward ister");
+        throw logic_error("Pooling backward once forward ister");
     }
-    std::fill(input_gradient_, input_gradient_ + input_shape_.elements(), 0.0F);
-    for (std::size_t i = 0; i < output_shape_.elements(); i++) {
+    fill(input_gradient_, input_gradient_ + input_shape_.elements(), 0.0F);
+    for (size_t i = 0; i < output_shape_.elements(); i++) {
         const int input_index = maximum_indices_[i];
         if (input_index >= 0) {
             input_gradient_[input_index] += output_gradient[i];

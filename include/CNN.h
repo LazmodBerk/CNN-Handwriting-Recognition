@@ -11,6 +11,9 @@
 
 namespace handwriting {
 
+using std::string;
+using std::uint32_t;
+
 struct Prediction {
     int class_index;
     float probability;
@@ -26,7 +29,7 @@ struct Prediction {
 class CNN {
 public:
     explicit CNN(const Architecture& architecture = Architecture{},
-                 std::uint32_t seed = 1337U);
+                 uint32_t seed = 1337U);
     ~CNN();
 
     CNN(const CNN&) = delete;
@@ -51,10 +54,10 @@ public:
     FullyConnectedLayer* fully_connected(int index);
     int fully_connected_count() const { return fully_connected_count_; }
 
-    void save(const std::string& path, const std::string* class_names,
-              int class_name_count, const std::string& preprocessing) const;
-    static CNN* load(const std::string& path, std::string*& class_names,
-                     int& class_name_count, std::string& preprocessing);
+    void save(const string& path, const string* class_names,
+              int class_name_count, const string& preprocessing) const;
+    static CNN* load(const string& path, string*& class_names,
+                     int& class_name_count, string& preprocessing);
 
 private:
     Architecture architecture_;
