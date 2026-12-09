@@ -14,28 +14,28 @@ namespace handwriting {
 namespace {
 
 int automatic_thread_count() {
-    const unsigned int tespit_edilen = std::thread::hardware_concurrency();
-    return tespit_edilen == 0U ? 1 : static_cast<int>(tespit_edilen);
+    const unsigned int detected = std::thread::hardware_concurrency();
+    return detected == 0U ? 1 : static_cast<int>(detected);
 }
 
 class ParallelModelPool {
 public:
-    ParallelModelPool(const Architecture& architecture, int is_parcacigi_sayisi)
-        : modeller_(nullptr), is_parcaciklari_(nullptr),
-          is_parcacigi_sayisi_(is_parcacigi_sayisi), duruyor_(false),
-          is_surumu_(0), kalan_is_(0) {
-        if (is_parcacigi_sayisi <= 0) {
+    ParallelModelPool(const Architecture& architecture, int thread_count)
+        : models_(nullptr), threads_(nullptr),
+          thread_count_(thread_count), stopping_(false),
+          generation_(0), remaining_(0) {
+        if (thread_count <= 0) {
             throw std::invalid_argument("CPU thread sayisi gecersiz");
         }
         try {
-            modeller_ = new CNN*[is_parcacigi_sayisi_]();
-            is_parcaciklari_ = new std::thread[is_parcacigi_sayisi_];
-            for (int i = 0; i < is_parcacigi_sayisi_; i++) {
-                modeller_[i] = new CNN(architecture,
+            models_ = new CNN*[thread_count_]();
+            threads_ = new std::thread[thread_count_];
+            for (int i = 0; i < thread_count_; i++) {
+                models_[i] = new CNN(architecture,
                     0xC001U + static_cast<std::uint32_t>(i));
             }
-            for (int i = 0; i < is_parcacigi_sayisi_; i++) {
-                is_parcaciklari_[i] = std::thread(&ParallelModelPool::worker_loop, this, i);
+            for (int i = 0; i < thread_count_; i++) {
+                threads_[i] = std::thread(&ParallelModelPool::worker_loop, this, i);
             }
         } catch (...) {
             bellegi_temizle();
@@ -50,86 +50,86 @@ public:
     ParallelModelPool(const ParallelModelPool&) = delete;
     ParallelModelPool& operator=(const ParallelModelPool&) = delete;
 
-    int size() const { return is_parcacigi_sayisi_; }
-    CNN& ag(int indeks) { return *modeller_[indeks]; }
+    int size() const { return thread_count_; }
+    CNN& model(int index) { return *models_[index]; }
 
-    void run(const std::function<void(int)>& gorev) {
-        std::unique_lock<std::mutex> lock(kilit_);
-        gorev_ = gorev;
-        istisna_ = nullptr;
-        kalan_is_ = is_parcacigi_sayisi_;
-        ++is_surumu_;
-        is_hazir_.notify_all();
-        is_bitti_.wait(lock, [this] { return kalan_is_ == 0; });
-        gorev_ = nullptr;
-        std::exception_ptr hata = istisna_;
+    void run(const std::function<void(int)>& task) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        task_ = task;
+        exception_ = nullptr;
+        remaining_ = thread_count_;
+        ++generation_;
+        work_ready_.notify_all();
+        work_done_.wait(lock, [this] { return remaining_ == 0; });
+        task_ = nullptr;
+        std::exception_ptr failure = exception_;
         lock.unlock();
-        if (hata) {
-            std::rethrow_exception(hata);
+        if (failure) {
+            std::rethrow_exception(failure);
         }
     }
 
 private:
-    CNN** modeller_;
-    std::thread* is_parcaciklari_;
-    int is_parcacigi_sayisi_;
-    std::mutex kilit_;
-    std::condition_variable is_hazir_;
-    std::condition_variable is_bitti_;
-    bool duruyor_;
-    std::size_t is_surumu_;
-    std::size_t kalan_is_;
-    std::function<void(int)> gorev_;
-    std::exception_ptr istisna_;
+    CNN** models_;
+    std::thread* threads_;
+    int thread_count_;
+    std::mutex mutex_;
+    std::condition_variable work_ready_;
+    std::condition_variable work_done_;
+    bool stopping_;
+    std::size_t generation_;
+    std::size_t remaining_;
+    std::function<void(int)> task_;
+    std::exception_ptr exception_;
 
     // Once thread'leri durdur, sonra CNN nesnelerini ve dizileri sil.
     void bellegi_temizle() {
         {
-            std::lock_guard<std::mutex> lock(kilit_);
-            duruyor_ = true;
-            is_surumu_++;
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+            generation_++;
         }
-        is_hazir_.notify_all();
-        if (is_parcaciklari_ != nullptr) {
-            for (int i = 0; i < is_parcacigi_sayisi_; i++) {
-                if (is_parcaciklari_[i].joinable()) {
-                    is_parcaciklari_[i].join();
+        work_ready_.notify_all();
+        if (threads_ != nullptr) {
+            for (int i = 0; i < thread_count_; i++) {
+                if (threads_[i].joinable()) {
+                    threads_[i].join();
                 }
             }
         }
-        if (modeller_ != nullptr) {
-            for (int i = 0; i < is_parcacigi_sayisi_; i++) {
-                delete modeller_[i];
+        if (models_ != nullptr) {
+            for (int i = 0; i < thread_count_; i++) {
+                delete models_[i];
             }
         }
-        delete[] is_parcaciklari_;
-        delete[] modeller_;
+        delete[] threads_;
+        delete[] models_;
     }
 
-    void worker_loop(int indeks) {
-        std::size_t gorulen_is_surumu = 0;
+    void worker_loop(int index) {
+        std::size_t observed_generation = 0;
         for (;;) {
-            std::unique_lock<std::mutex> lock(kilit_);
-            is_hazir_.wait(lock, [this, gorulen_is_surumu] {
-                return duruyor_ || is_surumu_ != gorulen_is_surumu;
+            std::unique_lock<std::mutex> lock(mutex_);
+            work_ready_.wait(lock, [this, observed_generation] {
+                return stopping_ || generation_ != observed_generation;
             });
-            if (duruyor_) {
+            if (stopping_) {
                 return;
             }
-            gorulen_is_surumu = is_surumu_;
-            const std::function<void(int)> gorev = gorev_;
+            observed_generation = generation_;
+            const std::function<void(int)> task = task_;
             lock.unlock();
             try {
-                gorev(indeks);
+                task(index);
             } catch (...) {
-                std::lock_guard<std::mutex> hata_kilidi(kilit_);
-                if (!istisna_) {
-                    istisna_ = std::current_exception();
+                std::lock_guard<std::mutex> failure_lock(mutex_);
+                if (!exception_) {
+                    exception_ = std::current_exception();
                 }
             }
             lock.lock();
-            if (--kalan_is_ == 0) {
-                is_bitti_.notify_one();
+            if (--remaining_ == 0) {
+                work_done_.notify_one();
             }
         }
     }
@@ -137,7 +137,7 @@ private:
 
 struct WorkerStats {
     double loss = 0.0;
-    std::size_t dogru_sayisi = 0;
+    std::size_t correct = 0;
     std::size_t samples = 0;
     std::uint64_t* confusion = nullptr;
 
@@ -146,104 +146,104 @@ struct WorkerStats {
     }
 };
 
-Metrics* evaluate_parallel(CNN& ag, const Dataset& veri_kumesi,
-                           ParallelModelPool& havuz) {
-    const int classes = ag.architecture().output_classes;
-    const int is_parcacigi_sayisi = havuz.size();
-    const std::size_t hucre_sayisi = std::size_t(classes) * classes;
-    WorkerStats* istatistikler = new WorkerStats[is_parcacigi_sayisi];
+Metrics* paralel_degerlendir(CNN& model, const Dataset& dataset,
+                           ParallelModelPool& pool) {
+    const int classes = model.architecture().output_classes;
+    const int thread_count = pool.size();
+    const std::size_t cell_count = std::size_t(classes) * classes;
+    WorkerStats* stats = new WorkerStats[thread_count];
     try {
-        for (int i = 0; i < is_parcacigi_sayisi; i++) {
-            istatistikler[i].confusion = new std::uint64_t[hucre_sayisi]();
+        for (int i = 0; i < thread_count; i++) {
+            stats[i].confusion = new std::uint64_t[cell_count]();
         }
-        havuz.run([&](int isci_indeksi) {
-            CNN& isci = havuz.ag(isci_indeksi);
-            isci.copy_parameters_from(ag);
-            WorkerStats& yerel_istatistik = istatistikler[isci_indeksi];
-            for (std::size_t ornek = static_cast<std::size_t>(isci_indeksi);
-                 ornek < veri_kumesi.size(); ornek += static_cast<std::size_t>(havuz.size())) {
-                const float* probabilities = isci.forward(veri_kumesi.image(ornek));
-                const int gercek_etiket = veri_kumesi.label(ornek);
-                const int tahmin = isci.predicted_class_for_target(gercek_etiket);
-                yerel_istatistik.loss += -std::log(std::max(probabilities[gercek_etiket], 1.0e-12F));
-                if (tahmin == gercek_etiket) {
-                    ++yerel_istatistik.dogru_sayisi;
+        pool.run([&](int worker_index) {
+            CNN& worker = pool.model(worker_index);
+            worker.copy_parameters_from(model);
+            WorkerStats& local = stats[worker_index];
+            for (std::size_t sample = static_cast<std::size_t>(worker_index);
+                 sample < dataset.size(); sample += static_cast<std::size_t>(pool.size())) {
+                const float* probabilities = worker.forward(dataset.image(sample));
+                const int truth = dataset.label(sample);
+                const int prediction = worker.predicted_class_for_target(truth);
+                local.loss += -std::log(std::max(probabilities[truth], 1.0e-12F));
+                if (prediction == truth) {
+                    ++local.correct;
                 }
-                ++yerel_istatistik.samples;
-                ++yerel_istatistik.confusion[static_cast<std::size_t>(gercek_etiket) * classes + tahmin];
+                ++local.samples;
+                ++local.confusion[static_cast<std::size_t>(truth) * classes + prediction];
             }
         });
 
-        Metrics* metrikler = new Metrics(classes);
-        double toplam_kayip = 0.0;
-        std::size_t dogru_sayisi = 0;
-        for (std::size_t isci_indeksi = 0; isci_indeksi < is_parcacigi_sayisi; isci_indeksi++) {
-            const WorkerStats& yerel_istatistik = istatistikler[isci_indeksi];
-            toplam_kayip += yerel_istatistik.loss;
-            dogru_sayisi += yerel_istatistik.dogru_sayisi;
-            for (std::size_t i = 0; i < hucre_sayisi; i++) {
-                metrikler->confusion_matrix[i] += yerel_istatistik.confusion[i];
+        Metrics* metrics = new Metrics(classes);
+        double total_loss = 0.0;
+        std::size_t correct = 0;
+        for (std::size_t worker_index = 0; worker_index < thread_count; worker_index++) {
+            const WorkerStats& local = stats[worker_index];
+            total_loss += local.loss;
+            correct += local.correct;
+            for (std::size_t i = 0; i < cell_count; i++) {
+                metrics->confusion_matrix[i] += local.confusion[i];
             }
         }
-        metrikler->loss = static_cast<float>(toplam_kayip / (veri_kumesi.size()));
-        metrikler->accuracy = 100.0F * (dogru_sayisi) /
-                            (veri_kumesi.size());
-        delete[] istatistikler;
-        return metrikler;
+        metrics->loss = static_cast<float>(total_loss / (dataset.size()));
+        metrics->accuracy = 100.0F * (correct) /
+                            (dataset.size());
+        delete[] stats;
+        return metrics;
     } catch (...) {
-        delete[] istatistikler;
+        delete[] stats;
         throw;
     }
 }
 
 // Bir mini-batch egitilir: iscilere dagit, gradyanlari topla ve agirliklari guncelle.
-void train_batch(CNN& ag, Dataset& egitim, const TrainingOptions& secenekler,
-                 ParallelModelPool& havuz, WorkerStats* grup_istatistikleri,
-                 int is_parcacigi_sayisi, std::size_t grup_baslangici, std::size_t grup_bitisi,
-                 const std::atomic<bool>* iptal_istegi,
-                 double& toplam_kayip, std::size_t& dogru_sayisi) {
-    for (int i = 0; i < is_parcacigi_sayisi; i++) {
-        grup_istatistikleri[i].loss = 0.0;
-        grup_istatistikleri[i].dogru_sayisi = 0;
-        grup_istatistikleri[i].samples = 0;
+void batch_egit(CNN& model, Dataset& training, const TrainingOptions& options,
+                 ParallelModelPool& pool, WorkerStats* batch_stats,
+                 int thread_count, std::size_t batch_begin, std::size_t batch_end,
+                 const std::atomic<bool>* cancel_requested,
+                 double& total_loss, std::size_t& correct) {
+    for (int i = 0; i < thread_count; i++) {
+        batch_stats[i].loss = 0.0;
+        batch_stats[i].correct = 0;
+        batch_stats[i].samples = 0;
     }
-    havuz.run([&](int isci_indeksi) {
-        CNN& isci = havuz.ag(isci_indeksi);
-        isci.copy_parameters_from(ag);
-        isci.zero_grad();
-        WorkerStats& yerel_istatistik = grup_istatistikleri[isci_indeksi];
-        for (std::size_t ornek = grup_baslangici + isci_indeksi;
-             ornek < grup_bitisi; ornek += is_parcacigi_sayisi) {
-            if (iptal_istegi && iptal_istegi->load()) {
+    pool.run([&](int worker_index) {
+        CNN& worker = pool.model(worker_index);
+        worker.copy_parameters_from(model);
+        worker.zero_grad();
+        WorkerStats& local = batch_stats[worker_index];
+        for (std::size_t sample = batch_begin + worker_index;
+             sample < batch_end; sample += thread_count) {
+            if (cancel_requested && cancel_requested->load()) {
                 return;
             }
-            isci.forward(egitim.image(ornek));
-            const int gercek_etiket = egitim.label(ornek);
-            const int tahmin = isci.predicted_class_for_target(gercek_etiket);
-            if (tahmin == gercek_etiket) {
-                ++yerel_istatistik.dogru_sayisi;
+            worker.forward(training.image(sample));
+            const int truth = training.label(sample);
+            const int prediction = worker.predicted_class_for_target(truth);
+            if (prediction == truth) {
+                ++local.correct;
             }
-            yerel_istatistik.loss += isci.backward(gercek_etiket);
-            ++yerel_istatistik.samples;
+            local.loss += worker.backward(truth);
+            ++local.samples;
         }
     });
-    if (iptal_istegi && iptal_istegi->load()) {
+    if (cancel_requested && cancel_requested->load()) {
         throw std::runtime_error("Egitim kullanici tarafindan durduruldu");
     }
-    ag.zero_grad();
-    int grup_ornek_sayisi = 0;
-    for (int isci_indeksi = 0; isci_indeksi < is_parcacigi_sayisi; isci_indeksi++) {
-        const WorkerStats& yerel_istatistik =
-            grup_istatistikleri[isci_indeksi];
-        if (yerel_istatistik.samples == 0) {
+    model.zero_grad();
+    int batch_samples = 0;
+    for (int worker_index = 0; worker_index < thread_count; worker_index++) {
+        const WorkerStats& local =
+            batch_stats[worker_index];
+        if (local.samples == 0) {
             continue;
         }
-        ag.add_gradients_from(havuz.ag(isci_indeksi));
-        toplam_kayip += yerel_istatistik.loss;
-        dogru_sayisi += yerel_istatistik.dogru_sayisi;
-        grup_ornek_sayisi += static_cast<int>(yerel_istatistik.samples);
+        model.add_gradients_from(pool.model(worker_index));
+        total_loss += local.loss;
+        correct += local.correct;
+        batch_samples += static_cast<int>(local.samples);
     }
-    ag.step(secenekler.learning_rate, grup_ornek_sayisi);
+    model.step(options.learning_rate, batch_samples);
 }
 
 }  // namespace
@@ -258,99 +258,99 @@ Metrics::Metrics(int classes)
 
 Metrics::~Metrics() { delete[] confusion_matrix; }
 
-Metrics* Trainer::evaluate(CNN& ag, const Dataset& veri_kumesi) {
-    if (veri_kumesi.empty()) {
+Metrics* Trainer::evaluate(CNN& model, const Dataset& dataset) {
+    if (dataset.empty()) {
         throw std::invalid_argument("Degerlendirme dataset'i bos");
     }
     const int threads = std::max(1, std::min(automatic_thread_count(),
-        static_cast<int>(veri_kumesi.size())));
-    ParallelModelPool havuz(ag.architecture(), threads);
-    return evaluate_parallel(ag, veri_kumesi, havuz);
+        static_cast<int>(dataset.size())));
+    ParallelModelPool pool(model.architecture(), threads);
+    return paralel_degerlendir(model, dataset, pool);
 }
 
-EpochReport* Trainer::train(CNN& ag, Dataset& egitim,
-                            const Dataset* dogrulama,
-                            const TrainingOptions& secenekler,
-                            int& rapor_sayisi,
-                            EpochCallback geri_cagirim,
-                            void* geri_cagirim_baglam,
-                            TrainingProgressCallback ilerleme_geri_cagrisi,
-                            void* ilerleme_baglami,
-                            const std::atomic<bool>* iptal_istegi) {
-    if (egitim.empty()) {
+EpochReport* Trainer::train(CNN& model, Dataset& training,
+                            const Dataset* validation,
+                            const TrainingOptions& options,
+                            int& report_count,
+                            EpochCallback callback,
+                            void* callback_context,
+                            TrainingProgressCallback progress_callback,
+                            void* progress_context,
+                            const std::atomic<bool>* cancel_requested) {
+    if (training.empty()) {
         throw std::invalid_argument("Egitim dataset'i bos");
     }
-    if (secenekler.epochs <= 0 || secenekler.batch_size <= 0 || secenekler.cpu_threads < 0 ||
-        secenekler.learning_rate <= 0.0F) {
+    if (options.epochs <= 0 || options.batch_size <= 0 || options.cpu_threads < 0 ||
+        options.learning_rate <= 0.0F) {
         throw std::invalid_argument("Egitim parametreleri gecersiz");
     }
-    const int istenen_is_parcacigi = secenekler.cpu_threads == 0
-        ? automatic_thread_count() : secenekler.cpu_threads;
-    const int is_parcacigi_sayisi = std::max(1, std::min({istenen_is_parcacigi,
-        secenekler.batch_size, static_cast<int>(egitim.size())}));
-    ParallelModelPool havuz(ag.architecture(), is_parcacigi_sayisi);
-    WorkerStats* grup_istatistikleri = nullptr;
-    rapor_sayisi = secenekler.epochs;
-    EpochReport* raporlar = nullptr;
+    const int requested_threads = options.cpu_threads == 0
+        ? automatic_thread_count() : options.cpu_threads;
+    const int thread_count = std::max(1, std::min({requested_threads,
+        options.batch_size, static_cast<int>(training.size())}));
+    ParallelModelPool pool(model.architecture(), thread_count);
+    WorkerStats* batch_stats = nullptr;
+    report_count = options.epochs;
+    EpochReport* reports = nullptr;
     try {
-        grup_istatistikleri = new WorkerStats[is_parcacigi_sayisi];
-        raporlar = new EpochReport[rapor_sayisi];
-        for (int epoch = 0; epoch < secenekler.epochs; epoch++) {
-            if (iptal_istegi && iptal_istegi->load()) {
+        batch_stats = new WorkerStats[thread_count];
+        reports = new EpochReport[report_count];
+        for (int epoch = 0; epoch < options.epochs; epoch++) {
+            if (cancel_requested && cancel_requested->load()) {
                 throw std::runtime_error("Egitim kullanici tarafindan durduruldu");
             }
-            egitim.shuffle(secenekler.shuffle_seed + static_cast<std::uint32_t>(epoch));
-            double toplam_kayip = 0.0;
-            std::size_t dogru_sayisi = 0;
-            for (std::size_t grup_baslangici = 0; grup_baslangici < egitim.size();
-                 grup_baslangici += static_cast<std::size_t>(secenekler.batch_size)) {
-                if (iptal_istegi && iptal_istegi->load()) {
+            training.shuffle(options.shuffle_seed + static_cast<std::uint32_t>(epoch));
+            double total_loss = 0.0;
+            std::size_t correct = 0;
+            for (std::size_t batch_begin = 0; batch_begin < training.size();
+                 batch_begin += static_cast<std::size_t>(options.batch_size)) {
+                if (cancel_requested && cancel_requested->load()) {
                     throw std::runtime_error("Egitim kullanici tarafindan durduruldu");
                 }
-                const std::size_t grup_bitisi = std::min(egitim.size(),
-                    grup_baslangici + static_cast<std::size_t>(secenekler.batch_size));
-                train_batch(ag, egitim, secenekler, havuz, grup_istatistikleri,
-                            is_parcacigi_sayisi, grup_baslangici, grup_bitisi, iptal_istegi,
-                            toplam_kayip, dogru_sayisi);
-                if (ilerleme_geri_cagrisi) {
-                    TrainingProgress ilerleme{};
-                    ilerleme.epoch = epoch + 1;
-                    ilerleme.total_epochs = secenekler.epochs;
-                    ilerleme.processed_samples = grup_bitisi;
-                    ilerleme.total_samples = egitim.size();
-                    ilerleme.running_loss = static_cast<float>(
-                        toplam_kayip / (grup_bitisi));
-                    ilerleme.running_accuracy = 100.0F * (dogru_sayisi) /
-                                                (grup_bitisi);
-                    ilerleme_geri_cagrisi(ilerleme, ilerleme_baglami);
+                const std::size_t batch_end = std::min(training.size(),
+                    batch_begin + static_cast<std::size_t>(options.batch_size));
+                batch_egit(model, training, options, pool, batch_stats,
+                            thread_count, batch_begin, batch_end, cancel_requested,
+                            total_loss, correct);
+                if (progress_callback) {
+                    TrainingProgress progress{};
+                    progress.epoch = epoch + 1;
+                    progress.total_epochs = options.epochs;
+                    progress.processed_samples = batch_end;
+                    progress.total_samples = training.size();
+                    progress.running_loss = static_cast<float>(
+                        total_loss / (batch_end));
+                    progress.running_accuracy = 100.0F * (correct) /
+                                                (batch_end);
+                    progress_callback(progress, progress_context);
                 }
             }
 
-            EpochReport& rapor = raporlar[epoch];
-            rapor.epoch = epoch + 1;
-            rapor.training_loss = static_cast<float>(
-                toplam_kayip / (egitim.size()));
-            rapor.training_accuracy = 100.0F * (dogru_sayisi) /
-                                       (egitim.size());
-            rapor.validation_loss = 0.0F;
-            rapor.validation_accuracy = 0.0F;
-            if (dogrulama && !dogrulama->empty()) {
-                Metrics* dogrulama_metrikleri = evaluate_parallel(ag, *dogrulama, havuz);
-                rapor.validation_loss = dogrulama_metrikleri->loss;
-                rapor.validation_accuracy = dogrulama_metrikleri->accuracy;
-                delete dogrulama_metrikleri;
+            EpochReport& report = reports[epoch];
+            report.epoch = epoch + 1;
+            report.training_loss = static_cast<float>(
+                total_loss / (training.size()));
+            report.training_accuracy = 100.0F * (correct) /
+                                       (training.size());
+            report.validation_loss = 0.0F;
+            report.validation_accuracy = 0.0F;
+            if (validation && !validation->empty()) {
+                Metrics* validation_metrics = paralel_degerlendir(model, *validation, pool);
+                report.validation_loss = validation_metrics->loss;
+                report.validation_accuracy = validation_metrics->accuracy;
+                delete validation_metrics;
             }
-            if (geri_cagirim) {
-                geri_cagirim(rapor, geri_cagirim_baglam);
+            if (callback) {
+                callback(report, callback_context);
             }
         }
     } catch (...) {
-        delete[] grup_istatistikleri;
-        delete[] raporlar;
+        delete[] batch_stats;
+        delete[] reports;
         throw;
     }
-    delete[] grup_istatistikleri;
-    return raporlar;
+    delete[] batch_stats;
+    return reports;
 }
 
 }  // namespace handwriting

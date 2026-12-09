@@ -7,8 +7,8 @@
 namespace handwriting {
 
 void save_training_history(const std::string& path,
-                           const EpochReport* raporlar, int rapor_sayisi);
-EpochReport* load_training_history(const std::string& path, int& rapor_sayisi);
+                           const EpochReport* reports, int report_count);
+EpochReport* load_training_history(const std::string& path, int& report_count);
 std::string history_path_for_model(const std::string& model_path);
 
 }  // namespace handwriting

@@ -11,331 +11,331 @@
 namespace handwriting {
 namespace {
 
-std::uint32_t read_big_endian_u32(std::istream& dosya_akisi) {
-    unsigned char baytlar[4]{};
-    dosya_akisi.read(reinterpret_cast<char*>(baytlar), 4);
-    if (!dosya_akisi) {
+std::uint32_t read_big_endian_u32(std::istream& stream) {
+    unsigned char bytes[4]{};
+    stream.read(reinterpret_cast<char*>(bytes), 4);
+    if (!stream) {
         throw std::runtime_error("IDX basligi eksik");
     }
-    return (static_cast<std::uint32_t>(baytlar[0]) << 24U) |
-           (static_cast<std::uint32_t>(baytlar[1]) << 16U) |
-           (static_cast<std::uint32_t>(baytlar[2]) << 8U) |
-           static_cast<std::uint32_t>(baytlar[3]);
+    return (static_cast<std::uint32_t>(bytes[0]) << 24U) |
+           (static_cast<std::uint32_t>(bytes[1]) << 16U) |
+           (static_cast<std::uint32_t>(bytes[2]) << 8U) |
+           static_cast<std::uint32_t>(bytes[3]);
 }
 
-std::string trim(const std::string& metin) {
+std::string trim(const std::string& text) {
     std::size_t first = 0;
-    while (first < metin.size() && std::isspace(static_cast<unsigned char>(metin[first]))) {
+    while (first < text.size() && std::isspace(static_cast<unsigned char>(text[first]))) {
         ++first;
     }
-    std::size_t last = metin.size();
-    while (last > first && std::isspace(static_cast<unsigned char>(metin[last - 1]))) {
+    std::size_t last = text.size();
+    while (last > first && std::isspace(static_cast<unsigned char>(text[last - 1]))) {
         --last;
     }
-    return metin.substr(first, last - first);
+    return text.substr(first, last - first);
 }
 
 }  // namespace
 
 Dataset::Dataset(int rows, int cols, int classes)
-    : satir_sayisi_(rows), sutun_sayisi_(cols), sinif_sayisi_(classes), ornek_sayisi_(0), kapasite_(0),
-      goruntuler_(nullptr), etiketler_(nullptr) {
+    : rows_(rows), cols_(cols), classes_(classes), sample_count_(0), capacity_(0),
+      images_(nullptr), labels_(nullptr) {
     if (rows <= 0 || cols <= 0 || classes <= 1) {
         throw std::invalid_argument("Dataset boyutu gecersiz");
     }
 }
 
 Dataset::~Dataset() {
-    delete[] goruntuler_;
-    delete[] etiketler_;
+    delete[] images_;
+    delete[] labels_;
 }
 
-const float* Dataset::image(std::size_t indeks) const {
-    if (indeks >= ornek_sayisi_) {
+const float* Dataset::image(std::size_t index) const {
+    if (index >= sample_count_) {
         throw std::out_of_range("Ornek indeksi gecersiz");
     }
-    return goruntuler_ + indeks * static_cast<std::size_t>(satir_sayisi_ * sutun_sayisi_);
+    return images_ + index * static_cast<std::size_t>(rows_ * cols_);
 }
 
-int Dataset::label(std::size_t indeks) const {
-    if (indeks >= ornek_sayisi_) {
+int Dataset::label(std::size_t index) const {
+    if (index >= sample_count_) {
         throw std::out_of_range("Etiket indeksi gecersiz");
     }
-    return etiketler_[indeks];
+    return labels_[index];
 }
 
-void Dataset::reserve(std::size_t kapasite) {
-    if (kapasite <= kapasite_) {
+void Dataset::reserve(std::size_t capacity) {
+    if (capacity <= capacity_) {
         return;
     }
-    float* yeni_goruntuler = new float[kapasite * static_cast<std::size_t>(satir_sayisi_ * sutun_sayisi_)];
-    int* yeni_etiketler = new int[kapasite];
-    if (ornek_sayisi_ > 0) {
-        std::memcpy(yeni_goruntuler, goruntuler_, sizeof(float) * ornek_sayisi_ * satir_sayisi_ * sutun_sayisi_);
-        std::memcpy(yeni_etiketler, etiketler_, sizeof(int) * ornek_sayisi_);
+    float* new_images = new float[capacity * static_cast<std::size_t>(rows_ * cols_)];
+    int* new_labels = new int[capacity];
+    if (sample_count_ > 0) {
+        std::memcpy(new_images, images_, sizeof(float) * sample_count_ * rows_ * cols_);
+        std::memcpy(new_labels, labels_, sizeof(int) * sample_count_);
     }
-    delete[] goruntuler_;
-    delete[] etiketler_;
-    goruntuler_ = yeni_goruntuler;
-    etiketler_ = yeni_etiketler;
-    kapasite_ = kapasite;
+    delete[] images_;
+    delete[] labels_;
+    images_ = new_images;
+    labels_ = new_labels;
+    capacity_ = capacity;
 }
 
-void Dataset::append(const float* goruntu_verisi, int goruntu_etiketi) {
-    if (!goruntu_verisi) {
+void Dataset::append(const float* image_data, int image_label) {
+    if (!image_data) {
         throw std::invalid_argument("Dataset resmi null");
     }
-    if (goruntu_etiketi < 0 || goruntu_etiketi >= sinif_sayisi_) {
+    if (image_label < 0 || image_label >= classes_) {
         throw std::out_of_range("Dataset etiketi sinif araligi disinda");
     }
-    if (ornek_sayisi_ == kapasite_) {
-        reserve(kapasite_ == 0 ? 256 : kapasite_ * 2);
+    if (sample_count_ == capacity_) {
+        reserve(capacity_ == 0 ? 256 : capacity_ * 2);
     }
-    const std::size_t pikseller = satir_sayisi_ * sutun_sayisi_;
-    std::memcpy(goruntuler_ + ornek_sayisi_ * pikseller, goruntu_verisi, sizeof(float) * pikseller);
-    etiketler_[ornek_sayisi_] = goruntu_etiketi;
-    ++ornek_sayisi_;
+    const std::size_t pixels = rows_ * cols_;
+    std::memcpy(images_ + sample_count_ * pixels, image_data, sizeof(float) * pixels);
+    labels_[sample_count_] = image_label;
+    ++sample_count_;
 }
 
-void Dataset::append(const Dataset& diger) {
-    if (satir_sayisi_ != diger.satir_sayisi_ || sutun_sayisi_ != diger.sutun_sayisi_ || sinif_sayisi_ != diger.sinif_sayisi_) {
+void Dataset::append(const Dataset& other) {
+    if (rows_ != other.rows_ || cols_ != other.cols_ || classes_ != other.classes_) {
         throw std::invalid_argument("Dataset boyutlari uyusmuyor");
     }
-    reserve(ornek_sayisi_ + diger.ornek_sayisi_);
-    const std::size_t pikseller = satir_sayisi_ * sutun_sayisi_;
-    std::memcpy(goruntuler_ + ornek_sayisi_ * pikseller, diger.goruntuler_,
-                sizeof(float) * diger.ornek_sayisi_ * pikseller);
-    std::memcpy(etiketler_ + ornek_sayisi_, diger.etiketler_, sizeof(int) * diger.ornek_sayisi_);
-    ornek_sayisi_ += diger.ornek_sayisi_;
+    reserve(sample_count_ + other.sample_count_);
+    const std::size_t pixels = rows_ * cols_;
+    std::memcpy(images_ + sample_count_ * pixels, other.images_,
+                sizeof(float) * other.sample_count_ * pixels);
+    std::memcpy(labels_ + sample_count_, other.labels_, sizeof(int) * other.sample_count_);
+    sample_count_ += other.sample_count_;
 }
 
-void Dataset::shuffle(std::uint32_t rastgelelik_tohumu) {
-    if (ornek_sayisi_ < 2) {
+void Dataset::shuffle(std::uint32_t seed) {
+    if (sample_count_ < 2) {
         return;
     }
-    std::mt19937 uretec(rastgelelik_tohumu);
-    const std::size_t pikseller = satir_sayisi_ * sutun_sayisi_;
-    float* gecici = new float[pikseller];
-    for (std::size_t i = ornek_sayisi_ - 1; i > 0; --i) {
-        std::uniform_int_distribution<std::size_t> dagilim(0, i);
-        const std::size_t j = dagilim(uretec);
+    std::mt19937 generator(seed);
+    const std::size_t pixels = rows_ * cols_;
+    float* temporary = new float[pixels];
+    for (std::size_t i = sample_count_ - 1; i > 0; --i) {
+        std::uniform_int_distribution<std::size_t> distribution(0, i);
+        const std::size_t j = distribution(generator);
         if (i == j) {
             continue;
         }
-        float* first = goruntuler_ + i * pikseller;
-        float* second = goruntuler_ + j * pikseller;
-        std::memcpy(gecici, first, sizeof(float) * pikseller);
-        std::memcpy(first, second, sizeof(float) * pikseller);
-        std::memcpy(second, gecici, sizeof(float) * pikseller);
-        std::swap(etiketler_[i], etiketler_[j]);
+        float* first = images_ + i * pixels;
+        float* second = images_ + j * pixels;
+        std::memcpy(temporary, first, sizeof(float) * pixels);
+        std::memcpy(first, second, sizeof(float) * pixels);
+        std::memcpy(second, temporary, sizeof(float) * pixels);
+        std::swap(labels_[i], labels_[j]);
     }
-    delete[] gecici;
+    delete[] temporary;
 }
 
 DatasetSource::DatasetSource()
     : label_base(0), class_offset(0), orientation(Orientation::None), limit(0) {}
 
-Dataset* load_idx_dataset(const DatasetSource& kaynak, int toplam_sinif_sayisi) {
-    std::ifstream images(kaynak.images_path, std::ios::binary);
-    std::ifstream labels(kaynak.labels_path, std::ios::binary);
+Dataset* load_idx_dataset(const DatasetSource& source, int total_classes) {
+    std::ifstream images(source.images_path, std::ios::binary);
+    std::ifstream labels(source.labels_path, std::ios::binary);
     if (!images) {
-        throw std::runtime_error("IDX resim dosyasi acilamadi: " + kaynak.images_path);
+        throw std::runtime_error("IDX resim dosyasi acilamadi: " + source.images_path);
     }
     if (!labels) {
-        throw std::runtime_error("IDX etiket dosyasi acilamadi: " + kaynak.labels_path);
+        throw std::runtime_error("IDX etiket dosyasi acilamadi: " + source.labels_path);
     }
 
-    const std::uint32_t goruntu_imzasi = read_big_endian_u32(images);
-    const std::uint32_t goruntu_sayisi = read_big_endian_u32(images);
+    const std::uint32_t image_magic = read_big_endian_u32(images);
+    const std::uint32_t image_count = read_big_endian_u32(images);
     const std::uint32_t rows = read_big_endian_u32(images);
     const std::uint32_t cols = read_big_endian_u32(images);
-    const std::uint32_t etiket_imzasi = read_big_endian_u32(labels);
-    const std::uint32_t etiket_sayisi = read_big_endian_u32(labels);
-    if (goruntu_imzasi != 2051U || etiket_imzasi != 2049U) {
+    const std::uint32_t label_magic = read_big_endian_u32(labels);
+    const std::uint32_t label_count = read_big_endian_u32(labels);
+    if (image_magic != 2051U || label_magic != 2049U) {
         throw std::runtime_error("IDX magic number gecersiz");
     }
-    if (goruntu_sayisi != etiket_sayisi) {
+    if (image_count != label_count) {
         throw std::runtime_error("IDX resim ve etiket sayilari farkli");
     }
     if (rows != 28U || cols != 28U) {
         throw std::runtime_error("CNN yalnizca 28x28 girdi bekliyor");
     }
 
-    std::size_t sayi = goruntu_sayisi;
-    if (kaynak.limit > 0 && kaynak.limit < sayi) {
-        sayi = kaynak.limit;
+    std::size_t count = image_count;
+    if (source.limit > 0 && source.limit < count) {
+        count = source.limit;
     }
-    Dataset* veri_kumesi = new Dataset(static_cast<int>(rows), static_cast<int>(cols), toplam_sinif_sayisi);
-    unsigned char* ham_veri = new unsigned char[rows * cols];
-    float* normalize_deger = new float[rows * cols];
+    Dataset* dataset = new Dataset(static_cast<int>(rows), static_cast<int>(cols), total_classes);
+    unsigned char* raw = new unsigned char[rows * cols];
+    float* normalized = new float[rows * cols];
     try {
-        for (std::size_t ornek = 0; ornek < sayi; ornek++) {
-            unsigned char ham_etiket = 0;
-            images.read(reinterpret_cast<char*>(ham_veri), rows * cols);
-            labels.read(reinterpret_cast<char*>(&ham_etiket), 1);
+        for (std::size_t sample = 0; sample < count; sample++) {
+            unsigned char raw_label = 0;
+            images.read(reinterpret_cast<char*>(raw), rows * cols);
+            labels.read(reinterpret_cast<char*>(&raw_label), 1);
             if (!images || !labels) {
                 throw std::runtime_error("IDX dosyasi beklenenden kisa");
             }
-            const int eslenen_etiket = static_cast<int>(ham_etiket) - kaynak.label_base + kaynak.class_offset;
-            if (eslenen_etiket < 0 || eslenen_etiket >= toplam_sinif_sayisi) {
+            const int mapped_label = static_cast<int>(raw_label) - source.label_base + source.class_offset;
+            if (mapped_label < 0 || mapped_label >= total_classes) {
                 throw std::runtime_error("IDX etiketi model sinif eslemesinin disinda");
             }
-            if (kaynak.orientation == Orientation::None) {
+            if (source.orientation == Orientation::None) {
                 for (std::size_t p = 0; p < rows * cols; p++) {
-                    normalize_deger[p] = ham_veri[p] / 255.0F;
+                    normalized[p] = raw[p] / 255.0F;
                 }
             } else {
                 // EMNIST IDX goruntuleri sutun/satir sirasi ters yazilmistir.
                 // Dik karakteri elde etmek icin gereken islem yalnizca transpozdur.
                 for (int y = 0; y < static_cast<int>(rows); y++) {
                     for (int x = 0; x < static_cast<int>(cols); x++) {
-                        const int kaynak_indeksi = x * static_cast<int>(cols) + y;
-                        normalize_deger[y * static_cast<int>(cols) + x] = ham_veri[kaynak_indeksi] / 255.0F;
+                        const int source_index = x * static_cast<int>(cols) + y;
+                        normalized[y * static_cast<int>(cols) + x] = raw[source_index] / 255.0F;
                     }
                 }
             }
-            veri_kumesi->append(normalize_deger, eslenen_etiket);
+            dataset->append(normalized, mapped_label);
         }
     } catch (...) {
-        delete[] ham_veri;
-        delete[] normalize_deger;
-        delete veri_kumesi;
+        delete[] raw;
+        delete[] normalized;
+        delete dataset;
         throw;
     }
-    delete[] ham_veri;
-    delete[] normalize_deger;
-    return veri_kumesi;
+    delete[] raw;
+    delete[] normalized;
+    return dataset;
 }
 
-Dataset* load_manifest_dataset(const std::string& manifest_path, int toplam_sinif_sayisi) {
-    std::ifstream dosya_akisi(manifest_path);
-    if (!dosya_akisi) {
+Dataset* load_manifest_dataset(const std::string& manifest_path, int total_classes) {
+    std::ifstream stream(manifest_path);
+    if (!stream) {
         throw std::runtime_error("Manifest acilamadi: " + manifest_path);
     }
-    Dataset* veri_kumesi = new Dataset(28, 28, toplam_sinif_sayisi);
-    float* pikseller = new float[784];
-    std::string satir;
-    int satir_numarasi = 0;
+    Dataset* dataset = new Dataset(28, 28, total_classes);
+    float* pixels = new float[784];
+    std::string line;
+    int line_number = 0;
     try {
-        while (std::getline(dosya_akisi, satir)) {
-            ++satir_numarasi;
-            satir = trim(satir);
-            if (satir.empty() || satir[0] == '#') {
+        while (std::getline(stream, line)) {
+            ++line_number;
+            line = trim(line);
+            if (line.empty() || line[0] == '#') {
                 continue;
             }
-            std::istringstream row(satir);
+            std::istringstream row(line);
             int label = -1;
             row >> label;
             for (int i = 0; i < 784; i++) {
-                float deger = 0.0F;
-                if (!(row >> deger)) {
-                    throw std::runtime_error("Manifest satirinda 784 piksel yok: " + std::to_string(satir_numarasi));
+                float value = 0.0F;
+                if (!(row >> value)) {
+                    throw std::runtime_error("Manifest satirinda 784 piksel yok: " + std::to_string(line_number));
                 }
-                pikseller[i] = deger > 1.0F ? deger / 255.0F : deger;
+                pixels[i] = value > 1.0F ? value / 255.0F : value;
             }
-            veri_kumesi->append(pikseller, label);
+            dataset->append(pixels, label);
         }
     } catch (...) {
-        delete[] pikseller;
-        delete veri_kumesi;
+        delete[] pixels;
+        delete dataset;
         throw;
     }
-    delete[] pikseller;
-    return veri_kumesi;
+    delete[] pixels;
+    return dataset;
 }
 
-void split_dataset(const Dataset& kaynak, float validation_ratio, std::uint32_t rastgelelik_tohumu,
-                   Dataset*& egitim, Dataset*& dogrulama) {
+void split_dataset(const Dataset& source, float validation_ratio, std::uint32_t seed,
+                   Dataset*& training, Dataset*& validation) {
     if (validation_ratio <= 0.0F || validation_ratio >= 1.0F) {
         throw std::invalid_argument("Validation orani 0 ile 1 arasinda olmali");
     }
-    egitim = new Dataset(kaynak.rows(), kaynak.cols(), kaynak.classes());
-    dogrulama = new Dataset(kaynak.rows(), kaynak.cols(), kaynak.classes());
-    std::size_t* indeksler = new std::size_t[kaynak.size()];
-    for (std::size_t i = 0; i < kaynak.size(); i++) {
-        indeksler[i] = i;
+    training = new Dataset(source.rows(), source.cols(), source.classes());
+    validation = new Dataset(source.rows(), source.cols(), source.classes());
+    std::size_t* indices = new std::size_t[source.size()];
+    for (std::size_t i = 0; i < source.size(); i++) {
+        indices[i] = i;
     }
-    std::mt19937 uretec(rastgelelik_tohumu);
-    std::shuffle(indeksler, indeksler + kaynak.size(), uretec);
-    const std::size_t dogrulama_sayisi = kaynak.size() * validation_ratio;
-    for (std::size_t i = 0; i < kaynak.size(); i++) {
-        Dataset* target = i < dogrulama_sayisi ? dogrulama : egitim;
-        target->append(kaynak.image(indeksler[i]), kaynak.label(indeksler[i]));
+    std::mt19937 generator(seed);
+    std::shuffle(indices, indices + source.size(), generator);
+    const std::size_t validation_count = source.size() * validation_ratio;
+    for (std::size_t i = 0; i < source.size(); i++) {
+        Dataset* target = i < validation_count ? validation : training;
+        target->append(source.image(indices[i]), source.label(indices[i]));
     }
-    delete[] indeksler;
+    delete[] indices;
 }
 
-void split_dataset_three_way(const Dataset& kaynak, float validation_ratio,
-                             float test_ratio, std::uint32_t rastgelelik_tohumu,
-                             Dataset*& egitim, Dataset*& dogrulama,
-                             Dataset*& test_verisi) {
+void split_dataset_three_way(const Dataset& source, float validation_ratio,
+                             float test_ratio, std::uint32_t seed,
+                             Dataset*& training, Dataset*& validation,
+                             Dataset*& test) {
     if (validation_ratio <= 0.0F || test_ratio <= 0.0F ||
         validation_ratio + test_ratio >= 1.0F) {
         throw std::invalid_argument(
             "Validation ve test oranlari pozitif olmali; toplamlari 1'den kucuk olmali");
     }
-    egitim = new Dataset(kaynak.rows(), kaynak.cols(), kaynak.classes());
-    dogrulama = new Dataset(kaynak.rows(), kaynak.cols(), kaynak.classes());
-    test_verisi = new Dataset(kaynak.rows(), kaynak.cols(), kaynak.classes());
-    std::size_t* indeksler = new std::size_t[kaynak.size()];
-    for (std::size_t i = 0; i < kaynak.size(); i++) {
-        indeksler[i] = i;
+    training = new Dataset(source.rows(), source.cols(), source.classes());
+    validation = new Dataset(source.rows(), source.cols(), source.classes());
+    test = new Dataset(source.rows(), source.cols(), source.classes());
+    std::size_t* indices = new std::size_t[source.size()];
+    for (std::size_t i = 0; i < source.size(); i++) {
+        indices[i] = i;
     }
-    std::mt19937 uretec(rastgelelik_tohumu);
-    std::shuffle(indeksler, indeksler + kaynak.size(), uretec);
-    const std::size_t dogrulama_sayisi =
-        static_cast<std::size_t>(kaynak.size() * validation_ratio);
-    const std::size_t test_sayisi =
-        static_cast<std::size_t>(kaynak.size() * test_ratio);
-    for (std::size_t i = 0; i < kaynak.size(); i++) {
+    std::mt19937 generator(seed);
+    std::shuffle(indices, indices + source.size(), generator);
+    const std::size_t validation_count =
+        static_cast<std::size_t>(source.size() * validation_ratio);
+    const std::size_t test_count =
+        static_cast<std::size_t>(source.size() * test_ratio);
+    for (std::size_t i = 0; i < source.size(); i++) {
         Dataset* target = nullptr;
-        if (i < dogrulama_sayisi) {
-            target = dogrulama;
+        if (i < validation_count) {
+            target = validation;
         }
-        else if (i < dogrulama_sayisi + test_sayisi) {
-            target = test_verisi;
+        else if (i < validation_count + test_count) {
+            target = test;
         }
-        else target = egitim;
-        target->append(kaynak.image(indeksler[i]), kaynak.label(indeksler[i]));
+        else target = training;
+        target->append(source.image(indices[i]), source.label(indices[i]));
     }
-    delete[] indeksler;
+    delete[] indices;
 }
 
-std::string* load_class_names(const std::string& path, int beklenen_sayi) {
-    std::ifstream dosya_akisi(path);
-    if (!dosya_akisi) {
+std::string* load_class_names(const std::string& path, int expected_count) {
+    std::ifstream stream(path);
+    if (!stream) {
         throw std::runtime_error("Sinif listesi acilamadi: " + path);
     }
-    std::string* names = new std::string[beklenen_sayi];
-    std::string satir;
-    int sayi = 0;
-    while (std::getline(dosya_akisi, satir)) {
-        satir = trim(satir);
-        if (satir.empty() || satir[0] == '#') {
+    std::string* names = new std::string[expected_count];
+    std::string line;
+    int count = 0;
+    while (std::getline(stream, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') {
             continue;
         }
-        if (sayi >= beklenen_sayi) {
+        if (count >= expected_count) {
             delete[] names;
             throw std::runtime_error("Sinif listesinde beklenenden fazla satir var");
         }
-        names[sayi++] = satir;
+        names[count++] = line;
     }
-    if (sayi != beklenen_sayi) {
+    if (count != expected_count) {
         delete[] names;
-        throw std::runtime_error("Sinif listesi tam olarak " + std::to_string(beklenen_sayi) + " ad icermeli");
+        throw std::runtime_error("Sinif listesi tam olarak " + std::to_string(expected_count) + " ad icermeli");
     }
     return names;
 }
 
-Orientation parse_orientation(const std::string& metin) {
-    if (metin == "none") {
+Orientation parse_orientation(const std::string& text) {
+    if (text == "none") {
         return Orientation::None;
     }
-    if (metin == "emnist" || metin == "emnist_transpose" ||
-        metin == "emnist_transpose_flip_horizontal") {
+    if (text == "emnist" || text == "emnist_transpose" ||
+        text == "emnist_transpose_flip_horizontal") {
         return Orientation::EmnistTransposeFlipHorizontal;
     }
-    throw std::invalid_argument("Bilinmeyen goruntu yonelimi: " + metin);
+    throw std::invalid_argument("Bilinmeyen goruntu yonelimi: " + text);
 }
 
 }  // namespace handwriting

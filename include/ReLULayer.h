@@ -10,16 +10,16 @@ public:
     ReLULayer(const ReLULayer&) = delete;
     ReLULayer& operator=(const ReLULayer&) = delete;
 
-    const float* forward(const float* girdi, int count);
-    float* backward(const float* cikti_gradyani);
+    const float* forward(const float* input, int count);
+    float* backward(const float* output_gradient);
 
-    int count() const { return eleman_sayisi_; }
-    const float* output() const { return ciktilar_; }
+    int count() const { return count_; }
+    const float* output() const { return output_; }
 
 private:
-    int eleman_sayisi_;
-    float* ciktilar_;
-    float* girdi_gradyanlari_;
+    int count_;
+    float* output_;
+    float* input_gradient_;
 
     void resize(int count);
 };
