@@ -9,12 +9,17 @@
 
 namespace handwriting {
 
+using std::atomic;
+using std::size_t;
+using std::uint32_t;
+using std::uint64_t;
+
 struct TrainingOptions {
     int epochs;
     int batch_size;
     int cpu_threads;
     float learning_rate;
-    std::uint32_t shuffle_seed;
+    uint32_t shuffle_seed;
     TrainingOptions();
 };
 
@@ -22,7 +27,7 @@ struct Metrics {
     float loss;
     float accuracy;
     int class_count;
-    std::uint64_t* confusion_matrix;
+    uint64_t* confusion_matrix;
 
     explicit Metrics(int classes = 0);
     ~Metrics();
@@ -41,8 +46,8 @@ struct EpochReport {
 struct TrainingProgress {
     int epoch;
     int total_epochs;
-    std::size_t processed_samples;
-    std::size_t total_samples;
+    size_t processed_samples;
+    size_t total_samples;
     float running_loss;
     float running_accuracy;
 };
@@ -60,7 +65,7 @@ public:
                               void* callback_context = nullptr,
                               TrainingProgressCallback progress_callback = nullptr,
                               void* progress_context = nullptr,
-                              const std::atomic<bool>* cancel_requested = nullptr);
+                              const atomic<bool>* cancel_requested = nullptr);
     static Metrics* evaluate(CNN& model, const Dataset& dataset);
 };
 

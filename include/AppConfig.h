@@ -8,6 +8,8 @@
 
 namespace handwriting {
 
+using std::string;
+
 class AppConfig {
 public:
     AppConfig();
@@ -25,15 +27,15 @@ public:
     int test_source_count;
     float validation_ratio;
     float test_ratio;
-    std::string class_names_path;
-    std::string model_path;
-    std::string history_path;
+    string class_names_path;
+    string model_path;
+    string history_path;
 
     void add_training_source(const DatasetSource& source);
     void add_validation_source(const DatasetSource& source);
     void add_test_source(const DatasetSource& source);
 };
 
-AppConfig* load_config(const std::string& path);
+AppConfig* load_config(const string& path);
 
 }  // namespace handwriting

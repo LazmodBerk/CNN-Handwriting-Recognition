@@ -5,10 +5,14 @@
 
 namespace handwriting {
 
+using std::istream;
+using std::mt19937;
+using std::ostream;
+
 class FullyConnectedLayer {
 public:
     FullyConnectedLayer(int input_size, int output_size, bool use_relu,
-                        std::mt19937& generator);
+                        mt19937& generator);
     ~FullyConnectedLayer();
 
     FullyConnectedLayer(const FullyConnectedLayer&) = delete;
@@ -32,8 +36,8 @@ public:
     const float* biases() const { return biases_; }
     const float* weight_gradients() const { return weight_gradients_; }
 
-    void write(std::ostream& stream) const;
-    void read(std::istream& stream);
+    void write(ostream& stream) const;
+    void read(istream& stream);
 
 private:
     int input_size_;

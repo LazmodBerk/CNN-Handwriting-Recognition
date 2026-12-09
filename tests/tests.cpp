@@ -22,6 +22,8 @@
 
 using namespace handwriting;
 
+using namespace std;
+
 namespace {
 
 int passed = 0;
@@ -37,15 +39,15 @@ void capture_progress(const TrainingProgress& progress, void*) {
 void check(bool condition, const char* name) {
     if (condition) {
         ++passed;
-        std::cout << "[PASS] " << name << '\n';
+        cout << "[PASS] " << name << '\n';
     } else {
         ++failed;
-        std::cerr << "[FAIL] " << name << '\n';
+        cerr << "[FAIL] " << name << '\n';
     }
 }
 
 bool close(float a, float b, float tolerance = 1.0e-3F) {
-    return std::fabs(a - b) <= tolerance;
+    return fabs(a - b) <= tolerance;
 }
 
 Architecture tiny_architecture(int fc_count) {
@@ -63,15 +65,15 @@ Architecture tiny_architecture(int fc_count) {
 }
 
 void test_indexing() {
-    check(chw_index(2, 3, 4, 5, 6) == static_cast<std::size_t>((2 * 5 + 3) * 6 + 4),
+    check(chw_index(2, 3, 4, 5, 6) == static_cast<size_t>((2 * 5 + 3) * 6 + 4),
           "CHW tek boyutlu pointer indeksi");
     check(kernel_index(1, 2, 1, 0, 3, 3) ==
-              static_cast<std::size_t>(((1 * 3 + 2) * 3 + 1) * 3),
+              static_cast<size_t>(((1 * 3 + 2) * 3 + 1) * 3),
           "Kernel tek boyutlu pointer indeksi");
 }
 
 void test_convolution_forward_and_gradient() {
-    std::mt19937 generator(7U);
+    mt19937 generator(7U);
     ConvolutionLayer layer(1, 1, 2, 1, 0, generator);
     float* weights = layer.weights();
     weights[0] = 1.0F; weights[1] = 2.0F; weights[2] = 3.0F; weights[3] = 4.0F;
@@ -105,7 +107,7 @@ void test_convolution_forward_and_gradient() {
 }
 
 void test_convolution_and_relu_are_separate() {
-    std::mt19937 generator(8U);
+    mt19937 generator(8U);
     ConvolutionLayer convolution(1, 1, 1, 1, 0, generator);
     convolution.weights()[0] = -2.0F;
     convolution.biases()[0] = 0.5F;
@@ -127,11 +129,11 @@ void test_convolution_and_relu_are_separate() {
 }
 
 void test_dense_forward_and_gradient() {
-    std::mt19937 generator(9U);
+    mt19937 generator(9U);
     FullyConnectedLayer layer(3, 2, false, generator);
     float* weights = layer.weights();
     float values[6] = {1, 2, 3, 4, 5, 6};
-    std::memcpy(weights, values, sizeof(values));
+    memcpy(weights, values, sizeof(values));
     layer.biases()[0] = 0.5F;
     layer.biases()[1] = -0.5F;
     float input[3] = {1, 2, 3};
@@ -184,7 +186,7 @@ void test_architectures() {
           "3 Conv + 2 FC forward");
     model_two.zero_grad();
     const float loss_two = model_two.backward(1);
-    check(std::isfinite(loss_two), "3 Conv + 2 FC backward");
+    check(isfinite(loss_two), "3 Conv + 2 FC backward");
 
     Architecture three_fc = tiny_architecture(3);
     CNN model_three(three_fc, 12U);
@@ -194,7 +196,7 @@ void test_architectures() {
           "3 Conv + 3 FC forward");
     model_three.zero_grad();
     const float loss_three = model_three.backward(2);
-    check(std::isfinite(loss_three), "3 Conv + 3 FC backward");
+    check(isfinite(loss_three), "3 Conv + 3 FC backward");
 
     Architecture default_architecture;
     CNN default_model(default_architecture, 13U);
@@ -225,7 +227,7 @@ void test_architectures() {
     const float digit_loss = shared_model.backward(3);
     shared_model.forward(input);
     const float letter_loss = shared_model.backward(12);
-    check(std::isfinite(digit_loss) && std::isfinite(letter_loss),
+    check(isfinite(digit_loss) && isfinite(letter_loss),
           "Rakam ve harf basliklari ayri backward");
 }
 
@@ -235,12 +237,12 @@ void test_model_io() {
     float input[64]{};
     input[20] = 0.8F;
     Prediction* before = model.predict(input);
-    std::string names[3] = {"zero", "one", "two"};
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / "handwriting_cnn_test.model";
+    string names[3] = {"zero", "one", "two"};
+    const filesystem::path path = filesystem::temp_directory_path() / "handwriting_cnn_test.model";
     model.save(path.string(), names, 3, "test preprocessing");
-    std::string* loaded_names = nullptr;
+    string* loaded_names = nullptr;
     int loaded_count = 0;
-    std::string preprocessing;
+    string preprocessing;
     CNN* loaded = CNN::load(path.string(), loaded_names, loaded_count, preprocessing);
     Prediction* after = loaded->predict(input);
     bool same = loaded_count == 3 && preprocessing == "test preprocessing" &&
@@ -251,16 +253,16 @@ void test_model_io() {
     delete after;
     delete loaded;
     delete[] loaded_names;
-    std::filesystem::remove(path);
+    filesystem::remove(path);
 
     Architecture heads = tiny_architecture(2);
     heads.output_classes = 36;
     heads.separate_output_heads = true;
     CNN head_model(heads, 43U);
-    std::string head_names[36];
-    for (int i = 0; i < 36; ++i) head_names[i] = std::to_string(i);
-    const std::filesystem::path head_path =
-        std::filesystem::temp_directory_path() / "handwriting_heads_test.model";
+    string head_names[36];
+    for (int i = 0; i < 36; ++i) head_names[i] = to_string(i);
+    const filesystem::path head_path =
+        filesystem::temp_directory_path() / "handwriting_heads_test.model";
     head_model.forward(input);
     head_model.save(head_path.string(), head_names, 36, "shared heads");
     loaded_names = nullptr;
@@ -277,11 +279,11 @@ void test_model_io() {
           "Iki baslikli model kaydet/yukle round-trip");
     delete loaded_heads;
     delete[] loaded_names;
-    std::filesystem::remove(head_path);
+    filesystem::remove(head_path);
 }
 
 void test_preprocessing() {
-    std::uint8_t* canvas = new std::uint8_t[100 * 100]();
+    uint8_t* canvas = new uint8_t[100 * 100]();
     for (int y = 20; y < 80; ++y) {
         for (int x = 45; x < 55; ++x) canvas[y * 100 + x] = 255;
     }
@@ -298,14 +300,14 @@ void test_preprocessing() {
     }
     center_x /= mass;
     center_y /= mass;
-    check(mass > 0.0F && std::fabs(center_x - 13.5F) < 1.0F &&
-          std::fabs(center_y - 13.5F) < 1.0F,
+    check(mass > 0.0F && fabs(center_x - 13.5F) < 1.0F &&
+          fabs(center_y - 13.5F) < 1.0F,
           "Mouse canvas 28x28 kirpma ve kutle merkezi");
     delete[] image;
     delete[] canvas;
 }
 
-void write_big_endian(std::ostream& stream, std::uint32_t value) {
+void write_big_endian(ostream& stream, uint32_t value) {
     unsigned char bytes[4] = {
         static_cast<unsigned char>((value >> 24U) & 0xFFU),
         static_cast<unsigned char>((value >> 16U) & 0xFFU),
@@ -316,11 +318,11 @@ void write_big_endian(std::ostream& stream, std::uint32_t value) {
 }
 
 void test_idx_loader() {
-    const std::filesystem::path directory = std::filesystem::temp_directory_path();
-    const std::filesystem::path image_path = directory / "pointer_cnn_images.idx3";
-    const std::filesystem::path label_path = directory / "pointer_cnn_labels.idx1";
+    const filesystem::path directory = filesystem::temp_directory_path();
+    const filesystem::path image_path = directory / "pointer_cnn_images.idx3";
+    const filesystem::path label_path = directory / "pointer_cnn_labels.idx1";
     {
-        std::ofstream images(image_path, std::ios::binary);
+        ofstream images(image_path, ios::binary);
         write_big_endian(images, 2051U);
         write_big_endian(images, 1U);
         write_big_endian(images, 28U);
@@ -330,7 +332,7 @@ void test_idx_loader() {
         images.write(reinterpret_cast<const char*>(pixels), sizeof(pixels));
     }
     {
-        std::ofstream labels(label_path, std::ios::binary);
+        ofstream labels(label_path, ios::binary);
         write_big_endian(labels, 2049U);
         write_big_endian(labels, 1U);
         const unsigned char label = 1;
@@ -353,8 +355,8 @@ void test_idx_loader() {
           close(dataset->image(0)[100], 0.0F),
           "EMNIST goruntusu yalnizca transpoz edilir");
     delete dataset;
-    std::filesystem::remove(image_path);
-    std::filesystem::remove(label_path);
+    filesystem::remove(image_path);
+    filesystem::remove(label_path);
 }
 
 void test_training_loop() {
@@ -363,7 +365,7 @@ void test_training_loop() {
     Dataset dataset(8, 8, 3);
     float sample[64]{};
     for (int label = 0; label < 3; ++label) {
-        std::memset(sample, 0, sizeof(sample));
+        memset(sample, 0, sizeof(sample));
         sample[10 + label * 8] = 1.0F;
         sample[11 + label * 8] = 0.7F;
         dataset.append(sample, label);
@@ -376,25 +378,25 @@ void test_training_loop() {
     progress_events = 0;
     EpochReport* reports = Trainer::train(model, dataset, nullptr, options, report_count,
                                           nullptr, nullptr, capture_progress, nullptr);
-    check(report_count == 1 && std::isfinite(reports[0].training_loss) &&
+    check(report_count == 1 && isfinite(reports[0].training_loss) &&
           reports[0].training_accuracy >= 0.0F,
           "Mini-batch SGD egitim dongusu");
     check(progress_events > 0 && last_progress.processed_samples == dataset.size() &&
           last_progress.total_samples == dataset.size(),
           "Egitim ici canli ilerleme bildirimi");
     Metrics* metrics = Trainer::evaluate(model, dataset);
-    check(std::isfinite(metrics->loss) && metrics->class_count == 3,
+    check(isfinite(metrics->loss) && metrics->class_count == 3,
           "Test metrikleri ve confusion matrix");
     delete metrics;
     delete[] reports;
 
-    std::atomic<bool> cancel_requested(true);
+    atomic<bool> cancel_requested(true);
     bool cancelled = false;
     try {
         reports = Trainer::train(model, dataset, nullptr, options, report_count,
                                  nullptr, nullptr, nullptr, nullptr, &cancel_requested);
         delete[] reports;
-    } catch (const std::runtime_error&) {
+    } catch (const runtime_error&) {
         cancelled = true;
     }
     check(cancelled, "Egitimi guvenli durdurma");
@@ -419,15 +421,15 @@ void test_three_way_split_and_feature_maps() {
     Architecture architecture = tiny_architecture(2);
     CNN model(architecture, 99U);
     model.forward(test->image(0));
-    const std::filesystem::path directory =
-        std::filesystem::temp_directory_path() / "handwriting_feature_map_test";
+    const filesystem::path directory =
+        filesystem::temp_directory_path() / "handwriting_feature_map_test";
     FeatureMapExporter::export_all(model, directory.string(), "unit");
     const bool files_exist =
-        std::filesystem::file_size(directory / "unit_conv1.bmp") > 54U &&
-        std::filesystem::file_size(directory / "unit_conv2.bmp") > 54U &&
-        std::filesystem::file_size(directory / "unit_conv3.bmp") > 54U;
+        filesystem::file_size(directory / "unit_conv1.bmp") > 54U &&
+        filesystem::file_size(directory / "unit_conv2.bmp") > 54U &&
+        filesystem::file_size(directory / "unit_conv3.bmp") > 54U;
     check(files_exist, "Uc convolution katmani feature map BMP ciktilari");
-    std::filesystem::remove_all(directory);
+    filesystem::remove_all(directory);
     delete training;
     delete validation;
     delete test;
@@ -438,8 +440,8 @@ void test_training_history_csv() {
         {1, 1.25F, 40.0F, 1.5F, 35.0F},
         {2, 0.75F, 70.0F, 0.9F, 65.0F}
     };
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "handwriting_history_test.csv";
+    const filesystem::path path =
+        filesystem::temp_directory_path() / "handwriting_history_test.csv";
     save_training_history(path.string(), reports, 2);
     int count = 0;
     EpochReport* loaded = load_training_history(path.string(), count);
@@ -448,18 +450,18 @@ void test_training_history_csv() {
           close(loaded[1].validation_accuracy, 65.0F),
           "Egitim gecmisi CSV kaydet/yukle");
     check(history_path_for_model("models/shared.model") ==
-              (std::filesystem::path("models") / "shared_history.csv").string(),
+              (filesystem::path("models") / "shared_history.csv").string(),
           "Model yolundan egitim gecmisi yolu");
     delete[] loaded;
-    std::filesystem::remove(path);
+    filesystem::remove(path);
 }
 
 #ifdef HANDWRITING_HAS_CUDA
 void test_cuda_training_loop() {
-    std::string device_name;
-    std::string reason;
+    string device_name;
+    string reason;
     if (!CudaTrainer::is_available(device_name, reason)) {
-        std::cout << "[SKIP] CUDA egitim testi: " << reason << '\n';
+        cout << "[SKIP] CUDA egitim testi: " << reason << '\n';
         return;
     }
     Architecture architecture = tiny_architecture(2);
@@ -467,7 +469,7 @@ void test_cuda_training_loop() {
     Dataset dataset(8, 8, 3);
     float sample[64]{};
     for (int label = 0; label < 3; ++label) {
-        std::memset(sample, 0, sizeof(sample));
+        memset(sample, 0, sizeof(sample));
         sample[8 + label * 9] = 1.0F;
         dataset.append(sample, label);
     }
@@ -478,7 +480,7 @@ void test_cuda_training_loop() {
     int report_count = 0;
     EpochReport* reports = CudaTrainer::train(
         model, dataset, nullptr, options, report_count);
-    check(report_count == 1 && std::isfinite(reports[0].training_loss),
+    check(report_count == 1 && isfinite(reports[0].training_loss),
           "CUDA forward/backward/SGD egitim dongusu");
     delete[] reports;
 
@@ -487,16 +489,16 @@ void test_cuda_training_loop() {
     multi_head.separate_output_heads = true;
     CNN multi_head_model(multi_head, 92U);
     Dataset multi_head_dataset(8, 8, 36);
-    std::memset(sample, 0, sizeof(sample));
+    memset(sample, 0, sizeof(sample));
     sample[10] = 1.0F;
     multi_head_dataset.append(sample, 3);
-    std::memset(sample, 0, sizeof(sample));
+    memset(sample, 0, sizeof(sample));
     sample[35] = 1.0F;
     multi_head_dataset.append(sample, 12);
     options.batch_size = 2;
     reports = CudaTrainer::train(
         multi_head_model, multi_head_dataset, nullptr, options, report_count);
-    check(report_count == 1 && std::isfinite(reports[0].training_loss),
+    check(report_count == 1 && isfinite(reports[0].training_loss),
           "CUDA ortak govde + ayri rakam/harf basliklari");
     delete[] reports;
 }
@@ -521,10 +523,10 @@ int main() {
 #ifdef HANDWRITING_HAS_CUDA
         test_cuda_training_loop();
 #endif
-    } catch (const std::exception& error) {
-        std::cerr << "Beklenmeyen test hatasi: " << error.what() << '\n';
+    } catch (const exception& error) {
+        cerr << "Beklenmeyen test hatasi: " << error.what() << '\n';
         ++failed;
     }
-    std::cout << "Passed: " << passed << ", Failed: " << failed << '\n';
+    cout << "Passed: " << passed << ", Failed: " << failed << '\n';
     return failed == 0 ? 0 : 1;
 }

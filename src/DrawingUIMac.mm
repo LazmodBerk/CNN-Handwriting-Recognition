@@ -21,32 +21,34 @@
 #include <thread>
 #include <string>
 
+using namespace std;
+
 namespace handwriting {
 namespace {
 
 constexpr int kCanvasPixels = 280;
 
-std::string project_file(const std::filesystem::path& relative) {
+string project_file(const filesystem::path& relative) {
     char executableBuffer[4096]{};
-    std::uint32_t executableSize = sizeof(executableBuffer);
-    std::filesystem::path executableStart;
+    uint32_t executableSize = sizeof(executableBuffer);
+    filesystem::path executableStart;
     if (_NSGetExecutablePath(executableBuffer, &executableSize) == 0) {
-        executableStart = std::filesystem::weakly_canonical(executableBuffer).parent_path();
+        executableStart = filesystem::weakly_canonical(executableBuffer).parent_path();
     }
-    std::filesystem::path starts[2] = {
-        std::filesystem::current_path(),
+    filesystem::path starts[2] = {
+        filesystem::current_path(),
         executableStart
     };
     for (int start_index = 0; start_index < 2; start_index++) {
-        const std::filesystem::path& start = starts[start_index];
-        std::filesystem::path current = start;
+        const filesystem::path& start = starts[start_index];
+        filesystem::path current = start;
         for (int i = 0; i < 8; i++) {
-            const std::filesystem::path candidate = current / relative;
-            if (std::filesystem::exists(candidate)) {
+            const filesystem::path candidate = current / relative;
+            if (filesystem::exists(candidate)) {
                 return candidate.lexically_normal().string();
             }
-            if (std::filesystem::exists(current / "CMakeLists.txt") &&
-                std::filesystem::exists(current / "config")) {
+            if (filesystem::exists(current / "CMakeLists.txt") &&
+                filesystem::exists(current / "config")) {
                 return candidate.lexically_normal().string();
             }
             if (!current.has_parent_path()) {
@@ -76,7 +78,7 @@ Dataset* load_sources(const DatasetSource* sources, int count, int classes) {
     return combined;
 }
 
-NSString* ns_string(const std::string& value) {
+NSString* ns_string(const string& value) {
     return [NSString stringWithUTF8String:value.c_str()];
 }
 
@@ -156,7 +158,7 @@ using handwriting::kCanvasPixels;
     float yMax = 0.01F;
     for (NSUInteger i = 0; i < self.trainingLosses.count; i++) {
         NSNumber* v = self.trainingLosses[i];
-        yMax = std::max(yMax, v.floatValue);
+        yMax = max(yMax, v.floatValue);
     }
     yMax *= 1.15F;
 
@@ -206,9 +208,9 @@ using handwriting::kCanvasPixels;
 
     for (NSUInteger i = 0; i < count; i++) {
         const float loss = self.trainingLosses[i].floatValue;
-        const CGFloat barH = (top - bottom) * std::clamp(loss / yMax, 0.0F, 1.0F);
+        const CGFloat barH = (top - bottom) * clamp(loss / yMax, 0.0F, 1.0F);
         const CGFloat barX = left + groupWidth * i + barMargin;
-        NSRect barRect = NSMakeRect(barX, bottom, barWidth, std::max(barH, 1.0));
+        NSRect barRect = NSMakeRect(barX, bottom, barWidth, max(barH, 1.0));
 
         [barColor setFill];
         [[NSBezierPath bezierPathWithRoundedRect:barRect xRadius:2 yRadius:2] fill];
@@ -230,7 +232,7 @@ using handwriting::kCanvasPixels;
 
 @interface DrawingCanvasView : NSView {
 @public
-    std::uint8_t pixels[kCanvasPixels * kCanvasPixels];
+    uint8_t pixels[kCanvasPixels * kCanvasPixels];
 }
 - (void)clearCanvas;
 @end
@@ -239,7 +241,7 @@ using handwriting::kCanvasPixels;
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        std::memset(pixels, 0, sizeof(pixels));
+        memset(pixels, 0, sizeof(pixels));
         self.wantsLayer = YES;
         self.layer.borderColor = NSColor.grayColor.CGColor;
         self.layer.borderWidth = 1.0;
@@ -248,7 +250,7 @@ using handwriting::kCanvasPixels;
 }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)clearCanvas {
-    std::memset(pixels, 0, sizeof(pixels));
+    memset(pixels, 0, sizeof(pixels));
     [self setNeedsDisplay:YES];
 }
 - (void)paintAt:(NSPoint)point {
@@ -261,7 +263,7 @@ using handwriting::kCanvasPixels;
     constexpr int radius = 9;
     for (int dy = -radius; dy <= radius; dy++) {
         for (int dx = -radius; dx <= radius; dx++) {
-            const float distance = std::sqrt(static_cast<float>(dx * dx + dy * dy));
+            const float distance = sqrt(static_cast<float>(dx * dx + dy * dy));
             if (distance > radius) {
                 continue;
             }
@@ -270,8 +272,8 @@ using handwriting::kCanvasPixels;
                 continue;
             }
             const int value = 100 + 155 * (1.0F - distance / (radius + 1.0F));
-            std::uint8_t& pixel = pixels[y * kCanvasPixels + x];
-            pixel = static_cast<std::uint8_t>(std::max<int>(pixel, value));
+            uint8_t& pixel = pixels[y * kCanvasPixels + x];
+            pixel = static_cast<uint8_t>(max<int>(pixel, value));
         }
     }
     [self setNeedsDisplay:YES];
@@ -289,15 +291,15 @@ using handwriting::kCanvasPixels;
     const CGFloat sy = self.bounds.size.height / kCanvasPixels;
     for (int y = 0; y < kCanvasPixels; y++) {
         for (int x = 0; x < kCanvasPixels; x++) {
-            const std::uint8_t value = pixels[y * kCanvasPixels + x];
+            const uint8_t value = pixels[y * kCanvasPixels + x];
             if (value == 0) {
                 continue;
             }
             [[NSColor colorWithWhite:value / 255.0 alpha:1.0] setFill];
             // piksel y=0 üstte; ekranda (kCanvasPixels-1-y)*sy == altta ters render.
             const CGFloat screen_y = (kCanvasPixels - 1 - y) * sy;
-            NSRectFill(NSMakeRect(x * sx, screen_y, std::max<CGFloat>(sx, 1.0),
-                                  std::max<CGFloat>(sy, 1.0)));
+            NSRectFill(NSMakeRect(x * sx, screen_y, max<CGFloat>(sx, 1.0),
+                                  max<CGFloat>(sy, 1.0)));
         }
     }
 }
@@ -381,10 +383,10 @@ struct MacTrainingContext {
     LossGraphView* _lossGraph;
     FeatureMapWindowController* _featureWindow;
     handwriting::CNN* _model;
-    std::string* _classNames;
+    string* _classNames;
     int _classCount;
-    std::string _preprocessing;
-    std::atomic<bool> _cancelRequested;
+    string _preprocessing;
+    atomic<bool> _cancelRequested;
 }
 
 - (instancetype)init {
@@ -485,7 +487,7 @@ struct MacTrainingContext {
 
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    if (std::filesystem::exists(_modelField.stringValue.UTF8String)) {
+    if (filesystem::exists(_modelField.stringValue.UTF8String)) {
         [self loadModelAction:nil];
     }
 }
@@ -514,9 +516,9 @@ struct MacTrainingContext {
 }
 - (BOOL)loadModelAtPath:(NSString*)path error:(NSString**)errorText {
     handwriting::CNN* replacement = nullptr;
-    std::string* names = nullptr;
+    string* names = nullptr;
     int count = 0;
-    std::string preprocessing;
+    string preprocessing;
     try {
         replacement = handwriting::CNN::load(path.UTF8String, names, count, preprocessing);
         delete _model; delete[] _classNames;
@@ -527,7 +529,7 @@ struct MacTrainingContext {
         [self appendLog:[@"Model yüklendi: " stringByAppendingString:path]];
         [self loadHistoryForModelPath:path];
         return YES;
-    } catch (const std::exception& error) {
+    } catch (const exception& error) {
         delete replacement; delete[] names;
         if (errorText) {
             *errorText = handwriting::ns_string(error.what());
@@ -536,9 +538,9 @@ struct MacTrainingContext {
     }
 }
 - (void)loadHistoryForModelPath:(NSString*)modelPath {
-    const std::string historyPath =
+    const string historyPath =
         handwriting::history_path_for_model(modelPath.UTF8String);
-    if (!std::filesystem::exists(historyPath)) {
+    if (!filesystem::exists(historyPath)) {
         return;
     }
     handwriting::EpochReport* reports = nullptr;
@@ -553,7 +555,7 @@ struct MacTrainingContext {
         [self appendLog:[@"Eğitim geçmişi yüklendi: "
             stringByAppendingString:handwriting::ns_string(historyPath)]];
         delete[] reports;
-    } catch (const std::exception& error) {
+    } catch (const exception& error) {
         delete[] reports;
         [self appendLog:[@"Eğitim geçmişi okunamadı: "
             stringByAppendingString:handwriting::ns_string(error.what())]];
@@ -578,7 +580,7 @@ struct MacTrainingContext {
     _logView.string = @"";
     _progress.doubleValue = 0;
     _cancelRequested.store(false);
-    const std::string configPath = _configField.stringValue.UTF8String;
+    const string configPath = _configField.stringValue.UTF8String;
     __weak MacController* weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         MacController* strongSelf = weakSelf;
@@ -591,7 +593,7 @@ struct MacTrainingContext {
         handwriting::Dataset* validation = nullptr;
         handwriting::Dataset* test = nullptr;
         handwriting::CNN* model = nullptr;
-        std::string* names = nullptr;
+        string* names = nullptr;
         handwriting::EpochReport* reports = nullptr;
         try {
             config = handwriting::load_config(configPath);
@@ -609,13 +611,13 @@ struct MacTrainingContext {
             names = handwriting::load_class_names(config->class_names_path,
                                                    config->architecture.output_classes);
             model = new handwriting::CNN(config->architecture, config->training.shuffle_seed);
-            std::ostringstream split;
+            ostringstream split;
             split << "Train=" << training->size() << " | Validation=" << validation->size()
                   << " | Test=" << test->size() << " | CPU thread="
                   << (config->training.cpu_threads == 0
-                          ? static_cast<int>(std::thread::hardware_concurrency())
+                          ? static_cast<int>(thread::hardware_concurrency())
                           : config->training.cpu_threads);
-            const std::string splitText = split.str();
+            const string splitText = split.str();
             dispatch_async(dispatch_get_main_queue(), ^{
                 [strongSelf appendLog:handwriting::ns_string(splitText)];
                 strongSelf->_statusLabel.stringValue = @"Durum: Eğitim başladı";
@@ -632,12 +634,12 @@ struct MacTrainingContext {
                 "28x28 grayscale [0,1]; CPU shared trunk multi-head; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
             handwriting::save_training_history(config->history_path, reports, reportCount);
             handwriting::Metrics* metrics = handwriting::Trainer::evaluate(*model, *test);
-            std::ostringstream result;
-            result << std::fixed << std::setprecision(6)
+            ostringstream result;
+            result << fixed << setprecision(6)
                    << "Test loss=" << metrics->loss << " | Test doğruluk="
-                   << std::setprecision(2) << metrics->accuracy << '%';
-            const std::string resultText = result.str();
-            const std::string modelPath = config->model_path;
+                   << setprecision(2) << metrics->accuracy << '%';
+            const string resultText = result.str();
+            const string modelPath = config->model_path;
             delete metrics;
             delete[] reports; reports = nullptr;
             delete model; model = nullptr;
@@ -654,8 +656,8 @@ struct MacTrainingContext {
                 [strongSelf loadModelAtPath:handwriting::ns_string(modelPath) error:&loadError];
                 strongSelf->_statusLabel.stringValue = @"Durum: Eğitim tamamlandı";
             });
-        } catch (const std::exception& error) {
-            const std::string message = error.what();
+        } catch (const exception& error) {
+            const string message = error.what();
             delete[] reports; delete model; delete[] names;
             delete all; delete training; delete validation; delete test; delete config;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -713,10 +715,10 @@ struct MacTrainingContext {
             }
         }
 
-        auto className = [&](int idx) -> std::string {
-            std::string name = _classNames[idx];
+        auto className = [&](int idx) -> string {
+            string name = _classNames[idx];
             if (letters && name.size() == 1) {
-                name += '/'; name += static_cast<char>(std::tolower(name[0]));
+                name += '/'; name += static_cast<char>(tolower(name[0]));
             }
             return name;
         };
@@ -726,7 +728,7 @@ struct MacTrainingContext {
             if (top[slot] < 0) {
                 break;
             }
-            std::string name = className(top[slot]);
+            string name = className(top[slot]);
             [result appendFormat:@"%d. %s (%.2f%%)\n",
                 slot + 1, name.c_str(), probabilities[top[slot]] * 100.0F];
         }
@@ -736,12 +738,12 @@ struct MacTrainingContext {
         }
         _predictionLabel.stringValue = result;
 
-        const std::string directory = handwriting::project_file("feature_maps/shared");
+        const string directory = handwriting::project_file("feature_maps/shared");
         handwriting::FeatureMapExporter::export_all(*_model, directory, "last_prediction");
         [_featureWindow showMapsFromDirectory:handwriting::ns_string(directory)];
         [self appendLog:[@"Feature map penceresi açıldı: "
                             stringByAppendingString:handwriting::ns_string(directory)]];
-    } catch (const std::exception& error) {
+    } catch (const exception& error) {
         _predictionLabel.stringValue = [@"Tahmin hatası: "
             stringByAppendingString:handwriting::ns_string(error.what())];
     }
@@ -750,7 +752,7 @@ struct MacTrainingContext {
 
 namespace handwriting {
 
-int run_drawing_ui(const std::string&) {
+int run_drawing_ui(const string&) {
     @autoreleasepool {
         NSApplication* app = [NSApplication sharedApplication];
         app.activationPolicy = NSApplicationActivationPolicyRegular;

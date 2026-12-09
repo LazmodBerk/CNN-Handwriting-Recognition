@@ -9,42 +9,44 @@
 #include <stdexcept>
 
 namespace handwriting {
+
+using namespace std;
 namespace {
 
 const char kModelMagicV1[8] = {'H', 'W', 'C', 'N', 'N', '0', '1', '\0'};
 const char kModelMagicV2[8] = {'H', 'W', 'C', 'N', 'N', '0', '2', '\0'};
 
-void write_int(std::ostream& stream, int value) {
+void write_int(ostream& stream, int value) {
     stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
 }
 
-int read_int(std::istream& stream) {
+int read_int(istream& stream) {
     int value = 0;
     stream.read(reinterpret_cast<char*>(&value), sizeof(value));
     if (!stream) {
-        throw std::runtime_error("Model dosyasi eksik veya bozuk");
+        throw runtime_error("Model dosyasi eksik veya bozuk");
     }
     return value;
 }
 
-void write_string(std::ostream& stream, const std::string& value) {
+void write_string(ostream& stream, const string& value) {
     write_int(stream, static_cast<int>(value.size()));
-    stream.write(value.data(), static_cast<std::streamsize>(value.size()));
+    stream.write(value.data(), static_cast<streamsize>(value.size()));
 }
 
-std::string read_string(std::istream& stream) {
+string read_string(istream& stream) {
     const int length = read_int(stream);
     if (length < 0 || length > 1024 * 1024) {
-        throw std::runtime_error("Model string uzunlugu gecersiz");
+        throw runtime_error("Model string uzunlugu gecersiz");
     }
-    char* text = new char[static_cast<std::size_t>(length) + 1];
+    char* text = new char[static_cast<size_t>(length) + 1];
     stream.read(text, length);
     if (!stream) {
         delete[] text;
-        throw std::runtime_error("Model string verisi eksik");
+        throw runtime_error("Model string verisi eksik");
     }
     text[length] = '\0';
-    std::string result(text, static_cast<std::size_t>(length));
+    string result(text, static_cast<size_t>(length));
     delete[] text;
     return result;
 }
@@ -70,13 +72,13 @@ Prediction::Prediction(int count)
 
 Prediction::~Prediction() { delete[] probabilities; }
 
-CNN::CNN(const Architecture& architecture, std::uint32_t seed)
+CNN::CNN(const Architecture& architecture, uint32_t seed)
     : architecture_(architecture), convolutions_(nullptr), relus_(nullptr), pools_(nullptr),
       fully_connected_layers_(nullptr), fully_connected_count_(0),
       logits_(nullptr), probabilities_(nullptr), shared_fully_connected_count_(0),
       digit_batch_samples_(0), letter_batch_samples_(0) {
     validate_architecture();
-    std::mt19937 generator(seed);
+    mt19937 generator(seed);
 
     convolutions_ = new ConvolutionLayer*[3];
     relus_ = new ReLULayer*[3];
@@ -223,32 +225,32 @@ void CNN::validate_architecture() const {
         architecture_.kernel_size <= 0 || architecture_.conv_stride <= 0 ||
         architecture_.pool_size <= 0 || architecture_.pool_stride <= 0 ||
         architecture_.fc1_neurons <= 0 || architecture_.output_classes <= 1) {
-        throw std::invalid_argument("CNN mimarisi gecersiz");
+        throw invalid_argument("CNN mimarisi gecersiz");
     }
     if (architecture_.fully_connected_layer_count != 2 &&
         architecture_.fully_connected_layer_count != 3) {
-        throw std::invalid_argument("FC katman sayisi yalnizca 2 veya 3 olabilir");
+        throw invalid_argument("FC katman sayisi yalnizca 2 veya 3 olabilir");
     }
     if (architecture_.fully_connected_layer_count == 3 && architecture_.fc2_neurons <= 0) {
-        throw std::invalid_argument("3 FC mimarisi icin FC2 noron sayisi gerekli");
+        throw invalid_argument("3 FC mimarisi icin FC2 noron sayisi gerekli");
     }
     if (architecture_.separate_output_heads && architecture_.output_classes != 36) {
-        throw std::invalid_argument("Ayri rakam/harf basliklari 10+26=36 sinif gerektirir");
+        throw invalid_argument("Ayri rakam/harf basliklari 10+26=36 sinif gerektirir");
     }
 }
 
 void CNN::stable_softmax(const float* logits, int count, float* probabilities) {
     float maximum = *logits;
     for (int i = 1; i < count; i++) {
-        maximum = std::max(maximum, logits[i]);
+        maximum = max(maximum, logits[i]);
     }
     float sum = 0.0F;
     for (int i = 0; i < count; i++) {
-        probabilities[i] = std::exp(logits[i] - maximum);
+        probabilities[i] = exp(logits[i] - maximum);
         sum += probabilities[i];
     }
-    if (sum <= std::numeric_limits<float>::min()) {
-        throw std::runtime_error("Softmax toplami sifir");
+    if (sum <= numeric_limits<float>::min()) {
+        throw runtime_error("Softmax toplami sifir");
     }
     for (int i = 0; i < count; i++) {
         probabilities[i] /= sum;
@@ -257,7 +259,7 @@ void CNN::stable_softmax(const float* logits, int count, float* probabilities) {
 
 const float* CNN::forward(const float* input) {
     if (!input) {
-        throw std::invalid_argument("CNN girdisi null");
+        throw invalid_argument("CNN girdisi null");
     }
     const float* activation = convolutions_[0]->forward(
         input, architecture_.input_height, architecture_.input_width);
@@ -277,10 +279,10 @@ const float* CNN::forward(const float* input) {
         }
         const float* digit_logits =
             fully_connected_layers_[shared_fully_connected_count_]->forward(activation);
-        std::memcpy(logits_, digit_logits, sizeof(float) * 10);
+        memcpy(logits_, digit_logits, sizeof(float) * 10);
         const float* letter_logits =
             fully_connected_layers_[shared_fully_connected_count_ + 1]->forward(activation);
-        std::memcpy(logits_ + 10, letter_logits, sizeof(float) * 26);
+        memcpy(logits_ + 10, letter_logits, sizeof(float) * 26);
         stable_softmax(logits_, 10, probabilities_);
         stable_softmax(logits_ + 10, 26, probabilities_ + 10);
         return probabilities_;
@@ -288,24 +290,24 @@ const float* CNN::forward(const float* input) {
     for (int i = 0; i < fully_connected_count_; i++) {
         activation = fully_connected_layers_[i]->forward(activation);
     }
-    std::memcpy(logits_, activation, sizeof(float) * architecture_.output_classes);
+    memcpy(logits_, activation, sizeof(float) * architecture_.output_classes);
     stable_softmax(logits_, architecture_.output_classes, probabilities_);
     return probabilities_;
 }
 
 float CNN::backward(int target_class) {
     if (target_class < 0 || target_class >= architecture_.output_classes) {
-        throw std::out_of_range("Hedef sinif model araligi disinda");
+        throw out_of_range("Hedef sinif model araligi disinda");
     }
-    const float target_probability = std::max(probabilities_[target_class], 1.0e-12F);
-    const float loss = -std::log(target_probability);
+    const float target_probability = max(probabilities_[target_class], 1.0e-12F);
+    const float loss = -log(target_probability);
     if (architecture_.separate_output_heads) {
         const bool digit = target_class < 10;
         const int offset = digit ? 0 : 10;
         const int count = digit ? 10 : 26;
         const int local_target = target_class - offset;
         float* output_gradient = new float[count];
-        std::memcpy(output_gradient, probabilities_ + offset, sizeof(float) * count);
+        memcpy(output_gradient, probabilities_ + offset, sizeof(float) * count);
         output_gradient[local_target] -= 1.0F;
         const int head_index = shared_fully_connected_count_ + (digit ? 0 : 1);
         float* gradient = fully_connected_layers_[head_index]->backward(output_gradient);
@@ -322,7 +324,7 @@ float CNN::backward(int target_class) {
         return loss;
     }
     float* output_gradient = new float[architecture_.output_classes];
-    std::memcpy(output_gradient, probabilities_, sizeof(float) * architecture_.output_classes);
+    memcpy(output_gradient, probabilities_, sizeof(float) * architecture_.output_classes);
     output_gradient[target_class] -= 1.0F;
 
     float* gradient = fully_connected_layers_[fully_connected_count_ - 1]->backward(output_gradient);
@@ -378,7 +380,7 @@ void CNN::copy_parameters_from(const CNN& other) {
     if (fully_connected_count_ != other.fully_connected_count_ ||
         architecture_.output_classes != other.architecture_.output_classes ||
         architecture_.separate_output_heads != other.architecture_.separate_output_heads) {
-        throw std::invalid_argument("CNN mimarileri parametre kopyasi icin uyusmuyor");
+        throw invalid_argument("CNN mimarileri parametre kopyasi icin uyusmuyor");
     }
     for (int i = 0; i < 3; i++) {
         convolutions_[i]->copy_parameters_from(*other.convolutions_[i]);
@@ -392,7 +394,7 @@ void CNN::add_gradients_from(const CNN& other) {
     if (fully_connected_count_ != other.fully_connected_count_ ||
         architecture_.output_classes != other.architecture_.output_classes ||
         architecture_.separate_output_heads != other.architecture_.separate_output_heads) {
-        throw std::invalid_argument("CNN mimarileri gradient birlestirme icin uyusmuyor");
+        throw invalid_argument("CNN mimarileri gradient birlestirme icin uyusmuyor");
     }
     for (int i = 0; i < 3; i++) {
         convolutions_[i]->add_gradients_from(*other.convolutions_[i]);
@@ -406,7 +408,7 @@ void CNN::add_gradients_from(const CNN& other) {
 
 int CNN::predicted_class_for_target(int target_class) const {
     if (target_class < 0 || target_class >= architecture_.output_classes) {
-        throw std::out_of_range("Hedef sinif model araligi disinda");
+        throw out_of_range("Hedef sinif model araligi disinda");
     }
     const int begin = architecture_.separate_output_heads && target_class >= 10 ? 10 : 0;
     const int end = architecture_.separate_output_heads
@@ -423,7 +425,7 @@ int CNN::predicted_class_for_target(int target_class) const {
 Prediction* CNN::predict(const float* input) {
     const float* result = forward(input);
     Prediction* prediction = new Prediction(architecture_.output_classes);
-    std::memcpy(prediction->probabilities, result,
+    memcpy(prediction->probabilities, result,
                 sizeof(float) * architecture_.output_classes);
     prediction->class_index = 0;
     prediction->probability = result[0];
@@ -438,40 +440,40 @@ Prediction* CNN::predict(const float* input) {
 
 ConvolutionLayer* CNN::convolution(int index) {
     if (index < 0 || index >= 3) {
-        throw std::out_of_range("Convolution indeksi gecersiz");
+        throw out_of_range("Convolution indeksi gecersiz");
     }
     return convolutions_[index];
 }
 
 const float* CNN::feature_maps(int index) const {
     if (index < 0 || index >= 3) {
-        throw std::out_of_range("Feature map indeksi gecersiz");
+        throw out_of_range("Feature map indeksi gecersiz");
     }
     return relus_[index]->output();
 }
 
 TensorShape CNN::feature_map_shape(int index) const {
     if (index < 0 || index >= 3) {
-        throw std::out_of_range("Feature map indeksi gecersiz");
+        throw out_of_range("Feature map indeksi gecersiz");
     }
     return conv_shapes_[index];
 }
 
 FullyConnectedLayer* CNN::fully_connected(int index) {
     if (index < 0 || index >= fully_connected_count_) {
-        throw std::out_of_range("FC indeksi gecersiz");
+        throw out_of_range("FC indeksi gecersiz");
     }
     return fully_connected_layers_[index];
 }
 
-void CNN::save(const std::string& path, const std::string* class_names,
-               int class_name_count, const std::string& preprocessing) const {
+void CNN::save(const string& path, const string* class_names,
+               int class_name_count, const string& preprocessing) const {
     if (!class_names || class_name_count != architecture_.output_classes) {
-        throw std::invalid_argument("Sinif adlari model cikis sayisiyla ayni olmali");
+        throw invalid_argument("Sinif adlari model cikis sayisiyla ayni olmali");
     }
-    std::ofstream stream(path, std::ios::binary);
+    ofstream stream(path, ios::binary);
     if (!stream) {
-        throw std::runtime_error("Model dosyasi olusturulamadi: " + path);
+        throw runtime_error("Model dosyasi olusturulamadi: " + path);
     }
     stream.write(kModelMagicV2, sizeof(kModelMagicV2));
     const int values[] = {
@@ -498,24 +500,24 @@ void CNN::save(const std::string& path, const std::string* class_names,
         fully_connected_layers_[i]->write(stream);
     }
     if (!stream) {
-        throw std::runtime_error("Model dosyasi yazilirken hata olustu");
+        throw runtime_error("Model dosyasi yazilirken hata olustu");
     }
 }
 
-CNN* CNN::load(const std::string& path, std::string*& class_names,
-               int& class_name_count, std::string& preprocessing) {
+CNN* CNN::load(const string& path, string*& class_names,
+               int& class_name_count, string& preprocessing) {
     class_names = nullptr;
     class_name_count = 0;
-    std::ifstream stream(path, std::ios::binary);
+    ifstream stream(path, ios::binary);
     if (!stream) {
-        throw std::runtime_error("Model dosyasi acilamadi: " + path);
+        throw runtime_error("Model dosyasi acilamadi: " + path);
     }
     char magic[sizeof(kModelMagicV1)]{};
     stream.read(magic, sizeof(magic));
-    const bool version1 = std::memcmp(magic, kModelMagicV1, sizeof(magic)) == 0;
-    const bool version2 = std::memcmp(magic, kModelMagicV2, sizeof(magic)) == 0;
+    const bool version1 = memcmp(magic, kModelMagicV1, sizeof(magic)) == 0;
+    const bool version2 = memcmp(magic, kModelMagicV2, sizeof(magic)) == 0;
     if (!version1 && !version2) {
-        throw std::runtime_error("Taninmayan model dosyasi");
+        throw runtime_error("Taninmayan model dosyasi");
     }
     Architecture architecture;
     int* fields[] = {
@@ -533,9 +535,9 @@ CNN* CNN::load(const std::string& path, std::string*& class_names,
     preprocessing = read_string(stream);
     class_name_count = read_int(stream);
     if (class_name_count != architecture.output_classes) {
-        throw std::runtime_error("Model sinif eslemesi bozuk");
+        throw runtime_error("Model sinif eslemesi bozuk");
     }
-    class_names = new std::string[class_name_count];
+    class_names = new string[class_name_count];
     try {
         for (int i = 0; i < class_name_count; i++) {
             class_names[i] = read_string(stream);

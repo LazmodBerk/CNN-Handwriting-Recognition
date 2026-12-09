@@ -4,6 +4,8 @@
 
 namespace handwriting {
 
+using namespace std;
+
 ReLULayer::ReLULayer()
     : count_(0), output_(nullptr), input_gradient_(nullptr) {}
 
@@ -33,7 +35,7 @@ void ReLULayer::resize(int count) {
 
 const float* ReLULayer::forward(const float* input, int count) {
     if (!input || count <= 0) {
-        throw std::invalid_argument("ReLU girdisi gecersiz");
+        throw invalid_argument("ReLU girdisi gecersiz");
     }
     resize(count);
     for (int i = 0; i < count_; i++) {
@@ -48,7 +50,7 @@ const float* ReLULayer::forward(const float* input, int count) {
 
 float* ReLULayer::backward(const float* output_gradient) {
     if (!output_gradient || !output_) {
-        throw std::logic_error("ReLU backward icin once forward cagrilmali");
+        throw logic_error("ReLU backward icin once forward cagrilmali");
     }
     for (int i = 0; i < count_; i++) {
         if (output_[i] > 0.0F) {
