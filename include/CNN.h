@@ -71,7 +71,7 @@ private:
     int digit_batch_samples_;
     int letter_batch_samples_;
 
-    void ozellikleri_geri_yay(float* gradient);
+    void backward_feature_layers(float* gradient);
     void validate_architecture() const;
     static void stable_softmax(const float* logits, int count, float* probabilities);
 };

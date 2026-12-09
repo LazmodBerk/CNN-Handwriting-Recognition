@@ -38,13 +38,13 @@ public:
                 threads_[i] = std::thread(&ParallelModelPool::worker_loop, this, i);
             }
         } catch (...) {
-            bellegi_temizle();
+            release_resources();
             throw;
         }
     }
 
     ~ParallelModelPool() {
-        bellegi_temizle();
+        release_resources();
     }
 
     ParallelModelPool(const ParallelModelPool&) = delete;
@@ -83,7 +83,7 @@ private:
     std::exception_ptr exception_;
 
     // Once thread'leri durdur, sonra CNN nesnelerini ve dizileri sil.
-    void bellegi_temizle() {
+    void release_resources() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             stopping_ = true;
@@ -146,7 +146,7 @@ struct WorkerStats {
     }
 };
 
-Metrics* paralel_degerlendir(CNN& model, const Dataset& dataset,
+Metrics* evaluate_parallel(CNN& model, const Dataset& dataset,
                            ParallelModelPool& pool) {
     const int classes = model.architecture().output_classes;
     const int thread_count = pool.size();
@@ -197,7 +197,7 @@ Metrics* paralel_degerlendir(CNN& model, const Dataset& dataset,
 }
 
 // Bir mini-batch egitilir: iscilere dagit, gradyanlari topla ve agirliklari guncelle.
-void batch_egit(CNN& model, Dataset& training, const TrainingOptions& options,
+void train_batch(CNN& model, Dataset& training, const TrainingOptions& options,
                  ParallelModelPool& pool, WorkerStats* batch_stats,
                  int thread_count, std::size_t batch_begin, std::size_t batch_end,
                  const std::atomic<bool>* cancel_requested,
@@ -265,7 +265,7 @@ Metrics* Trainer::evaluate(CNN& model, const Dataset& dataset) {
     const int threads = std::max(1, std::min(automatic_thread_count(),
         static_cast<int>(dataset.size())));
     ParallelModelPool pool(model.architecture(), threads);
-    return paralel_degerlendir(model, dataset, pool);
+    return evaluate_parallel(model, dataset, pool);
 }
 
 EpochReport* Trainer::train(CNN& model, Dataset& training,
@@ -309,7 +309,7 @@ EpochReport* Trainer::train(CNN& model, Dataset& training,
                 }
                 const std::size_t batch_end = std::min(training.size(),
                     batch_begin + static_cast<std::size_t>(options.batch_size));
-                batch_egit(model, training, options, pool, batch_stats,
+                train_batch(model, training, options, pool, batch_stats,
                             thread_count, batch_begin, batch_end, cancel_requested,
                             total_loss, correct);
                 if (progress_callback) {
@@ -335,7 +335,7 @@ EpochReport* Trainer::train(CNN& model, Dataset& training,
             report.validation_loss = 0.0F;
             report.validation_accuracy = 0.0F;
             if (validation && !validation->empty()) {
-                Metrics* validation_metrics = paralel_degerlendir(model, *validation, pool);
+                Metrics* validation_metrics = evaluate_parallel(model, *validation, pool);
                 report.validation_loss = validation_metrics->loss;
                 report.validation_accuracy = validation_metrics->accuracy;
                 delete validation_metrics;
