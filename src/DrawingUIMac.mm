@@ -27,26 +27,31 @@ namespace {
 constexpr int kCanvasPixels = 280;
 
 std::string project_file(const std::filesystem::path& relative) {
-    char executableBuffer[4096]{};
-    std::uint32_t executableSize = sizeof(executableBuffer);
-    std::filesystem::path executableStart;
-    if (_NSGetExecutablePath(executableBuffer, &executableSize) == 0) {
-        executableStart = std::filesystem::weakly_canonical(executableBuffer).parent_path();
+    char calistirilabilir_tampon[4096]{};
+    std::uint32_t tampon_boyutu = sizeof(calistirilabilir_tampon);
+    std::filesystem::path calistirilabilir_dizin;
+    if (_NSGetExecutablePath(calistirilabilir_tampon, &tampon_boyutu) == 0) {
+        calistirilabilir_dizin = std::filesystem::weakly_canonical(calistirilabilir_tampon).parent_path();
     }
     std::filesystem::path starts[2] = {
         std::filesystem::current_path(),
-        executableStart
+        calistirilabilir_dizin
     };
-    for (const std::filesystem::path& start : starts) {
+    for (int baslangic_indeksi = 0; baslangic_indeksi < 2; baslangic_indeksi++) {
+        const std::filesystem::path& start = starts[baslangic_indeksi];
         std::filesystem::path current = start;
-        for (int i = 0; i < 8; ++i) {
-            const std::filesystem::path candidate = current / relative;
-            if (std::filesystem::exists(candidate)) return candidate.lexically_normal().string();
+        for (int i = 0; i < 8; i++) {
+            const std::filesystem::path aday = current / relative;
+            if (std::filesystem::exists(aday)) {
+                return aday.lexically_normal().string();
+            }
             if (std::filesystem::exists(current / "CMakeLists.txt") &&
                 std::filesystem::exists(current / "config")) {
-                return candidate.lexically_normal().string();
+                return aday.lexically_normal().string();
             }
-            if (!current.has_parent_path()) break;
+            if (!current.has_parent_path()) {
+                break;
+            }
             current = current.parent_path();
         }
     }
@@ -54,10 +59,12 @@ std::string project_file(const std::filesystem::path& relative) {
 }
 
 Dataset* load_sources(const DatasetSource* sources, int count, int classes) {
-    if (!sources || count <= 0) return nullptr;
+    if (!sources || count <= 0) {
+        return nullptr;
+    }
     Dataset* combined = new Dataset(28, 28, classes);
     try {
-        for (int i = 0; i < count; ++i) {
+        for (int i = 0; i < count; i++) {
             Dataset* part = load_idx_dataset(sources[i], classes);
             combined->append(*part);
             delete part;
@@ -147,7 +154,10 @@ using handwriting::kCanvasPixels;
 
     // Y ekseni üst sınırı
     float yMax = 0.01F;
-    for (NSNumber* v in self.trainingLosses) yMax = std::max(yMax, v.floatValue);
+    for (NSUInteger i = 0; i < self.trainingLosses.count; i++) {
+        NSNumber* v = self.trainingLosses[i];
+        yMax = std::max(yMax, v.floatValue);
+    }
     yMax *= 1.15F;
 
     // Sağ üstte gösterge (Legend)
@@ -160,7 +170,7 @@ using handwriting::kCanvasPixels;
 
     // Yatay ızgara + Y etiketleri
     constexpr int kGridLines = 5;
-    for (int g = 0; g <= kGridLines; ++g) {
+    for (int g = 0; g <= kGridLines; g++) {
         const float ratio = static_cast<float>(g) / kGridLines;
         const CGFloat y = bottom + (top - bottom) * ratio;
         [[NSColor colorWithWhite:0.84 alpha:1.0] setStroke];
@@ -190,15 +200,15 @@ using handwriting::kCanvasPixels;
                                       withAttributes:axisTitleAttr];
 
     const CGFloat totalWidth = right - left;
-    const CGFloat groupWidth = totalWidth / static_cast<CGFloat>(count);
-    const CGFloat barMargin  = groupWidth * 0.12;
-    const CGFloat barWidth   = groupWidth - barMargin * 2.0;
+    const CGFloat grup_genisligi = totalWidth / static_cast<CGFloat>(count);
+    const CGFloat cubuk_boslugu  = grup_genisligi * 0.12;
+    const CGFloat cubuk_genisligi   = grup_genisligi - cubuk_boslugu * 2.0;
 
-    for (NSUInteger i = 0; i < count; ++i) {
+    for (NSUInteger i = 0; i < count; i++) {
         const float loss = self.trainingLosses[i].floatValue;
-        const CGFloat barH = (top - bottom) * std::clamp(loss / yMax, 0.0F, 1.0F);
-        const CGFloat barX = left + groupWidth * i + barMargin;
-        NSRect barRect = NSMakeRect(barX, bottom, barWidth, std::max(barH, 1.0));
+        const CGFloat cubuk_yuksekligi = (top - bottom) * std::clamp(loss / yMax, 0.0F, 1.0F);
+        const CGFloat cubuk_x = left + grup_genisligi * i + cubuk_boslugu;
+        NSRect barRect = NSMakeRect(cubuk_x, bottom, cubuk_genisligi, std::max(cubuk_yuksekligi, 1.0));
 
         [barColor setFill];
         [[NSBezierPath bezierPathWithRoundedRect:barRect xRadius:2 yRadius:2] fill];
@@ -208,10 +218,10 @@ using handwriting::kCanvasPixels;
         [border stroke];
 
         // X ekseni epoch numarası
-        const int epochNum = static_cast<int>(i) + 1;
-        if (count <= 20 || epochNum % 5 == 0 || epochNum == 1) {
-            NSString* ep = [NSString stringWithFormat:@"%d", epochNum];
-            [ep drawAtPoint:NSMakePoint(barX + barWidth / 2.0 - 6, bottom - 18)
+        const int epoch_numarasi = static_cast<int>(i) + 1;
+        if (count <= 20 || epoch_numarasi % 5 == 0 || epoch_numarasi == 1) {
+            NSString* ep = [NSString stringWithFormat:@"%d", epoch_numarasi];
+            [ep drawAtPoint:NSMakePoint(cubuk_x + cubuk_genisligi / 2.0 - 6, bottom - 18)
              withAttributes:axisAttr];
         }
     }
@@ -242,20 +252,24 @@ using handwriting::kCanvasPixels;
     [self setNeedsDisplay:YES];
 }
 - (void)paintAt:(NSPoint)point {
-    const CGFloat scaleX = kCanvasPixels / self.bounds.size.width;
-    const CGFloat scaleY = kCanvasPixels / self.bounds.size.height;
-    const int cx = static_cast<int>(point.x * scaleX);
+    const CGFloat olcek_x = kCanvasPixels / self.bounds.size.width;
+    const CGFloat olcek_y = kCanvasPixels / self.bounds.size.height;
+    const int cx = point.x * olcek_x;
     // macOS NSView: y=0 altta; piksel dizimizde y=0 üstte (MNIST gibi).
     // Dikey ekseni tersine çeviriyoruz.
-    const int cy = kCanvasPixels - 1 - static_cast<int>(point.y * scaleY);
+    const int cy = kCanvasPixels - 1 - static_cast<int>(point.y * olcek_y);
     constexpr int radius = 9;
-    for (int dy = -radius; dy <= radius; ++dy) {
-        for (int dx = -radius; dx <= radius; ++dx) {
+    for (int dy = -radius; dy <= radius; dy++) {
+        for (int dx = -radius; dx <= radius; dx++) {
             const float distance = std::sqrt(static_cast<float>(dx * dx + dy * dy));
-            if (distance > radius) continue;
+            if (distance > radius) {
+                continue;
+            }
             const int x = cx + dx, y = cy + dy;
-            if (x < 0 || x >= kCanvasPixels || y < 0 || y >= kCanvasPixels) continue;
-            const int value = static_cast<int>(100 + 155 * (1.0F - distance / (radius + 1.0F)));
+            if (x < 0 || x >= kCanvasPixels || y < 0 || y >= kCanvasPixels) {
+                continue;
+            }
+            const int value = 100 + 155 * (1.0F - distance / (radius + 1.0F));
             std::uint8_t& pixel = pixels[y * kCanvasPixels + x];
             pixel = static_cast<std::uint8_t>(std::max<int>(pixel, value));
         }
@@ -273,10 +287,12 @@ using handwriting::kCanvasPixels;
     NSRectFill(self.bounds);
     const CGFloat sx = self.bounds.size.width / kCanvasPixels;
     const CGFloat sy = self.bounds.size.height / kCanvasPixels;
-    for (int y = 0; y < kCanvasPixels; ++y) {
-        for (int x = 0; x < kCanvasPixels; ++x) {
+    for (int y = 0; y < kCanvasPixels; y++) {
+        for (int x = 0; x < kCanvasPixels; x++) {
             const std::uint8_t value = pixels[y * kCanvasPixels + x];
-            if (value == 0) continue;
+            if (value == 0) {
+                continue;
+            }
             [[NSColor colorWithWhite:value / 255.0 alpha:1.0] setFill];
             // piksel y=0 üstte; ekranda (kCanvasPixels-1-y)*sy == altta ters render.
             const CGFloat screen_y = (kCanvasPixels - 1 - y) * sy;
@@ -306,7 +322,7 @@ using handwriting::kCanvasPixels;
         window.title = @"Convolution Katmanı Çıktıları — Ortak Feature Extractor";
         NSView* content = window.contentView;
         NSArray<NSString*>* titles = @[@"CONV1 + RELU", @"CONV2 + RELU", @"CONV3 + RELU"];
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 3; i++) {
             const CGFloat x = 20 + i * 385;
             NSTextField* title = [NSTextField labelWithString:titles[i]];
             title.font = [NSFont boldSystemFontOfSize:18];
@@ -330,7 +346,7 @@ using handwriting::kCanvasPixels;
     return self;
 }
 - (void)showMapsFromDirectory:(NSString*)directory {
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 3; i++) {
         NSString* filename = [NSString stringWithFormat:@"last_prediction_conv%d.bmp", i + 1];
         NSString* path = [directory stringByAppendingPathComponent:filename];
         _views[i].image = [[NSImage alloc] initWithContentsOfFile:path];
@@ -342,7 +358,7 @@ using handwriting::kCanvasPixels;
 
 struct MacTrainingContext {
     __unsafe_unretained MacController* controller;
-    int totalEpochs;
+    int toplam_epoch;
 };
 
 @interface MacController : NSObject <NSApplicationDelegate>
@@ -469,7 +485,9 @@ struct MacTrainingContext {
 
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    if (std::filesystem::exists(_modelField.stringValue.UTF8String)) [self loadModelAction:nil];
+    if (std::filesystem::exists(_modelField.stringValue.UTF8String)) {
+        [self loadModelAction:nil];
+    }
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender { return YES; }
 - (void)appendLog:(NSString*)text {
@@ -490,9 +508,11 @@ struct MacTrainingContext {
 }
 - (void)selectConfig:(id)sender {
     NSOpenPanel* panel = [NSOpenPanel openPanel];
-    if ([panel runModal] == NSModalResponseOK) _configField.stringValue = panel.URL.path;
+    if ([panel runModal] == NSModalResponseOK) {
+        _configField.stringValue = panel.URL.path;
+    }
 }
-- (BOOL)loadModelAtPath:(NSString*)path error:(NSString**)errorText {
+- (BOOL)loadModelAtPath:(NSString*)path error:(NSString**)hata_metni {
     handwriting::CNN* replacement = nullptr;
     std::string* names = nullptr;
     int count = 0;
@@ -509,25 +529,29 @@ struct MacTrainingContext {
         return YES;
     } catch (const std::exception& error) {
         delete replacement; delete[] names;
-        if (errorText) *errorText = handwriting::ns_string(error.what());
+        if (hata_metni) {
+            *hata_metni = handwriting::ns_string(error.what());
+        }
         return NO;
     }
 }
 - (void)loadHistoryForModelPath:(NSString*)modelPath {
-    const std::string historyPath =
+    const std::string gecmis_yolu =
         handwriting::history_path_for_model(modelPath.UTF8String);
-    if (!std::filesystem::exists(historyPath)) return;
+    if (!std::filesystem::exists(gecmis_yolu)) {
+        return;
+    }
     handwriting::EpochReport* reports = nullptr;
     int count = 0;
     try {
-        reports = handwriting::load_training_history(historyPath, count);
+        reports = handwriting::load_training_history(gecmis_yolu, count);
         [_lossGraph resetGraph];
-        for (int i = 0; i < count; ++i) {
+        for (int i = 0; i < count; i++) {
             [_lossGraph addTrainingLoss:reports[i].training_loss];
         }
         _progress.doubleValue = 100;
         [self appendLog:[@"Eğitim geçmişi yüklendi: "
-            stringByAppendingString:handwriting::ns_string(historyPath)]];
+            stringByAppendingString:handwriting::ns_string(gecmis_yolu)]];
         delete[] reports;
     } catch (const std::exception& error) {
         delete[] reports;
@@ -554,11 +578,13 @@ struct MacTrainingContext {
     _logView.string = @"";
     _progress.doubleValue = 0;
     _cancelRequested.store(false);
-    const std::string configPath = _configField.stringValue.UTF8String;
+    const std::string ayar_dosyasi_yolu = _configField.stringValue.UTF8String;
     __weak MacController* weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         MacController* strongSelf = weakSelf;
-        if (!strongSelf) return;
+        if (!strongSelf) {
+            return;
+        }
         handwriting::AppConfig* config = nullptr;
         handwriting::Dataset* all = nullptr;
         handwriting::Dataset* training = nullptr;
@@ -568,7 +594,7 @@ struct MacTrainingContext {
         std::string* names = nullptr;
         handwriting::EpochReport* reports = nullptr;
         try {
-            config = handwriting::load_config(configPath);
+            config = handwriting::load_config(ayar_dosyasi_yolu);
             dispatch_async(dispatch_get_main_queue(), ^{
                 [strongSelf appendLog:@"Veriler yükleniyor ve %80/%10/%10 ayrılıyor…"];
                 strongSelf->_statusLabel.stringValue = @"Durum: Veri hazırlanıyor…";
@@ -589,28 +615,28 @@ struct MacTrainingContext {
                   << (config->training.cpu_threads == 0
                           ? static_cast<int>(std::thread::hardware_concurrency())
                           : config->training.cpu_threads);
-            const std::string splitText = split.str();
+            const std::string bolme_metni = split.str();
             dispatch_async(dispatch_get_main_queue(), ^{
-                [strongSelf appendLog:handwriting::ns_string(splitText)];
+                [strongSelf appendLog:handwriting::ns_string(bolme_metni)];
                 strongSelf->_statusLabel.stringValue = @"Durum: Eğitim başladı";
             });
             MacTrainingContext context{strongSelf, config->training.epochs};
-            int reportCount = 0;
+            int rapor_sayisi = 0;
             reports = handwriting::Trainer::train(*model, *training, validation,
-                config->training, reportCount,
+                config->training, rapor_sayisi,
                 [](const handwriting::EpochReport& report, void* raw) {
                     MacTrainingContext* context = static_cast<MacTrainingContext*>(raw);
-                    [context->controller receiveEpoch:report total:context->totalEpochs];
+                    [context->controller receiveEpoch:report total:context->toplam_epoch];
                 }, &context, nullptr, nullptr, &strongSelf->_cancelRequested);
             model->save(config->model_path, names, config->architecture.output_classes,
                 "28x28 grayscale [0,1]; CPU shared trunk multi-head; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
-            handwriting::save_training_history(config->history_path, reports, reportCount);
+            handwriting::save_training_history(config->history_path, reports, rapor_sayisi);
             handwriting::Metrics* metrics = handwriting::Trainer::evaluate(*model, *test);
             std::ostringstream result;
             result << std::fixed << std::setprecision(6)
                    << "Test loss=" << metrics->loss << " | Test doğruluk="
                    << std::setprecision(2) << metrics->accuracy << '%';
-            const std::string resultText = result.str();
+            const std::string sonuc_metni = result.str();
             const std::string modelPath = config->model_path;
             delete metrics;
             delete[] reports; reports = nullptr;
@@ -621,7 +647,7 @@ struct MacTrainingContext {
             delete test; test = nullptr;
             delete config; config = nullptr;
             dispatch_async(dispatch_get_main_queue(), ^{
-                [strongSelf appendLog:handwriting::ns_string(resultText)];
+                [strongSelf appendLog:handwriting::ns_string(sonuc_metni)];
                 strongSelf->_progress.doubleValue = 100;
                 [strongSelf setBusy:NO];
                 NSString* loadError = nil;
@@ -674,12 +700,16 @@ struct MacTrainingContext {
         // Top-3 tahminleri bul (tekrarsız sıralama)
         const int range = end - begin;
         int top[3] = {-1, -1, -1};
-        for (int slot = 0; slot < 3 && slot < range; ++slot) {
-            for (int i = begin; i < end; ++i) {
+        for (int slot = 0; slot < 3 && slot < range; slot++) {
+            for (int i = begin; i < end; i++) {
                 bool already_used = false;
-                for (int s = 0; s < slot; ++s) { if (top[s] == i) { already_used = true; break; } }
-                if (already_used) continue;
-                if (top[slot] == -1 || probabilities[i] > probabilities[top[slot]]) top[slot] = i;
+                for (int s = 0; s < slot; s++) { if (top[s] == i) { already_used = true; break; } }
+                if (already_used) {
+                    continue;
+                }
+                if (top[slot] == -1 || probabilities[i] > probabilities[top[slot]]) {
+                    top[slot] = i;
+                }
             }
         }
 
@@ -692,14 +722,18 @@ struct MacTrainingContext {
         };
 
         NSMutableString* result = [NSMutableString string];
-        for (int slot = 0; slot < 3; ++slot) {
-            if (top[slot] < 0) break;
+        for (int slot = 0; slot < 3; slot++) {
+            if (top[slot] < 0) {
+                break;
+            }
             std::string name = className(top[slot]);
             [result appendFormat:@"%d. %s (%.2f%%)\n",
                 slot + 1, name.c_str(), probabilities[top[slot]] * 100.0F];
         }
         // Son \n'i kaldır
-        if (result.length > 0) [result deleteCharactersInRange:NSMakeRange(result.length - 1, 1)];
+        if (result.length > 0) {
+            [result deleteCharactersInRange:NSMakeRange(result.length - 1, 1)];
+        }
         _predictionLabel.stringValue = result;
 
         const std::string directory = handwriting::project_file("feature_maps/shared");
