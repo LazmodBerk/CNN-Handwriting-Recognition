@@ -4,9 +4,9 @@
 
 namespace handwriting {
 
-bool CudaTrainer::is_available(std::string& device_name, std::string& reason) {
-    device_name.clear();
-    reason = "Proje CUDA destegi olmadan derlenmis. NVIDIA CUDA Toolkit'i kurup "
+bool CudaTrainer::is_available(std::string& aygit_adi, std::string& neden) {
+    aygit_adi.clear();
+    neden = "Proje CUDA destegi olmadan derlenmis. NVIDIA CUDA Toolkit'i kurup "
              "CMake build klasorunu yeniden olusturun.";
     return false;
 }

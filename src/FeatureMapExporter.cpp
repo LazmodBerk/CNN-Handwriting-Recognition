@@ -10,82 +10,86 @@
 namespace handwriting {
 namespace {
 
-void write_u16(std::ostream& stream, std::uint16_t value) {
-    stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
+void write_u16(std::ostream& dosya_akisi, std::uint16_t deger) {
+    dosya_akisi.write(reinterpret_cast<const char*>(&deger), sizeof(deger));
 }
 
-void write_u32(std::ostream& stream, std::uint32_t value) {
-    stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
+void write_u32(std::ostream& dosya_akisi, std::uint32_t deger) {
+    dosya_akisi.write(reinterpret_cast<const char*>(&deger), sizeof(deger));
 }
 
-void write_grid_bmp(const std::string& path, const float* maps,
-                    const TensorShape& shape) {
-    if (!maps || shape.channels <= 0 || shape.height <= 0 || shape.width <= 0) {
+void write_grid_bmp(const std::string& path, const float* haritalar,
+                    const TensorShape& boyut) {
+    if (!haritalar || boyut.channels <= 0 || boyut.height <= 0 || boyut.width <= 0) {
         throw std::invalid_argument("Feature map verisi gecersiz");
     }
-    const int columns = static_cast<int>(std::ceil(std::sqrt(shape.channels)));
-    const int rows = (shape.channels + columns - 1) / columns;
-    constexpr int gap = 2;
-    const int width = columns * shape.width + (columns + 1) * gap;
-    const int height = rows * shape.height + (rows + 1) * gap;
-    const int stride = (width * 3 + 3) & ~3;
-    const std::uint32_t pixel_bytes = static_cast<std::uint32_t>(stride * height);
+    const int sutunlar = std::ceil(std::sqrt(boyut.channels));
+    const int rows = (boyut.channels + sutunlar - 1) / sutunlar;
+    constexpr int bosluk = 2;
+    const int width = sutunlar * boyut.width + (sutunlar + 1) * bosluk;
+    const int height = rows * boyut.height + (rows + 1) * bosluk;
+    const int satir_adimi = (width * 3 + 3) & ~3;
+    const std::uint32_t piksel_bayt_sayisi = satir_adimi * height;
 
-    std::ofstream stream(path, std::ios::binary);
-    if (!stream) throw std::runtime_error("Feature map BMP olusturulamadi: " + path);
-    stream.put('B'); stream.put('M');
-    write_u32(stream, 54U + pixel_bytes);
-    write_u16(stream, 0); write_u16(stream, 0); write_u32(stream, 54);
-    write_u32(stream, 40); write_u32(stream, static_cast<std::uint32_t>(width));
-    write_u32(stream, static_cast<std::uint32_t>(height));
-    write_u16(stream, 1); write_u16(stream, 24); write_u32(stream, 0);
-    write_u32(stream, pixel_bytes); write_u32(stream, 2835); write_u32(stream, 2835);
-    write_u32(stream, 0); write_u32(stream, 0);
+    std::ofstream dosya_akisi(path, std::ios::binary);
+    if (!dosya_akisi) {
+        throw std::runtime_error("Feature map BMP olusturulamadi: " + path);
+    }
+    dosya_akisi.put('B'); dosya_akisi.put('M');
+    write_u32(dosya_akisi, 54U + piksel_bayt_sayisi);
+    write_u16(dosya_akisi, 0); write_u16(dosya_akisi, 0); write_u32(dosya_akisi, 54);
+    write_u32(dosya_akisi, 40); write_u32(dosya_akisi, static_cast<std::uint32_t>(width));
+    write_u32(dosya_akisi, static_cast<std::uint32_t>(height));
+    write_u16(dosya_akisi, 1); write_u16(dosya_akisi, 24); write_u32(dosya_akisi, 0);
+    write_u32(dosya_akisi, piksel_bayt_sayisi); write_u32(dosya_akisi, 2835); write_u32(dosya_akisi, 2835);
+    write_u32(dosya_akisi, 0); write_u32(dosya_akisi, 0);
 
-    unsigned char* row = new unsigned char[static_cast<std::size_t>(stride)]();
-    for (int bitmap_y = 0; bitmap_y < height; ++bitmap_y) {
-        std::fill(row, row + stride, static_cast<unsigned char>(24));
-        const int y = height - 1 - bitmap_y;
-        for (int x = 0; x < width; ++x) {
-            const int tile_col = (x - gap) / (shape.width + gap);
-            const int tile_row = (y - gap) / (shape.height + gap);
-            const int local_x = (x - gap) % (shape.width + gap);
-            const int local_y = (y - gap) % (shape.height + gap);
-            if (x < gap || y < gap || tile_col < 0 || tile_row < 0 ||
-                local_x < 0 || local_y < 0 || local_x >= shape.width ||
-                local_y >= shape.height) continue;
-            const int channel = tile_row * columns + tile_col;
-            if (channel >= shape.channels) continue;
-            const float* map = maps + static_cast<std::size_t>(channel) *
-                                      shape.height * shape.width;
-            float maximum = 0.0F;
-            for (int p = 0; p < shape.height * shape.width; ++p) {
-                maximum = std::max(maximum, map[p]);
+    unsigned char* row = new unsigned char[satir_adimi]();
+    for (int bitmap_satiri = 0; bitmap_satiri < height; bitmap_satiri++) {
+        std::fill(row, row + satir_adimi, static_cast<unsigned char>(24));
+        const int y = height - 1 - bitmap_satiri;
+        for (int x = 0; x < width; x++) {
+            const int karo_sutunu = (x - bosluk) / (boyut.width + bosluk);
+            const int karo_satiri = (y - bosluk) / (boyut.height + bosluk);
+            const int yerel_x = (x - bosluk) % (boyut.width + bosluk);
+            const int yerel_y = (y - bosluk) % (boyut.height + bosluk);
+            if (x < bosluk || y < bosluk || karo_sutunu < 0 || karo_satiri < 0 ||
+                yerel_x < 0 || yerel_y < 0 || yerel_x >= boyut.width ||
+                yerel_y >= boyut.height) continue;
+            const int kanal = karo_satiri * sutunlar + karo_sutunu;
+            if (kanal >= boyut.channels) {
+                continue;
             }
-            const float normalized = maximum > 1.0e-12F
-                ? std::clamp(map[local_y * shape.width + local_x] / maximum, 0.0F, 1.0F)
+            const float* map = haritalar + static_cast<std::size_t>(kanal) *
+                                      boyut.height * boyut.width;
+            float en_buyuk = 0.0F;
+            for (int p = 0; p < boyut.height * boyut.width; p++) {
+                en_buyuk = std::max(en_buyuk, map[p]);
+            }
+            const float normalize_deger = en_buyuk > 1.0e-12F
+                ? std::clamp(map[yerel_y * boyut.width + yerel_x] / en_buyuk, 0.0F, 1.0F)
                 : 0.0F;
-            const unsigned char value = static_cast<unsigned char>(normalized * 255.0F + 0.5F);
-            row[x * 3] = value;
-            row[x * 3 + 1] = value;
-            row[x * 3 + 2] = value;
+            const unsigned char deger = normalize_deger * 255.0F + 0.5F;
+            row[x * 3] = deger;
+            row[x * 3 + 1] = deger;
+            row[x * 3 + 2] = deger;
         }
-        stream.write(reinterpret_cast<const char*>(row), stride);
+        dosya_akisi.write(reinterpret_cast<const char*>(row), satir_adimi);
     }
     delete[] row;
 }
 
 }  // namespace
 
-void FeatureMapExporter::export_all(const CNN& model,
-                                    const std::string& output_directory,
-                                    const std::string& prefix) {
-    std::filesystem::create_directories(output_directory);
-    for (int layer = 0; layer < 3; ++layer) {
-        const std::filesystem::path path = std::filesystem::path(output_directory) /
-            (prefix + "_conv" + std::to_string(layer + 1) + ".bmp");
-        write_grid_bmp(path.string(), model.feature_maps(layer),
-                       model.feature_map_shape(layer));
+void FeatureMapExporter::export_all(const CNN& ag,
+                                    const std::string& cikti_klasoru,
+                                    const std::string& onek) {
+    std::filesystem::create_directories(cikti_klasoru);
+    for (int katman = 0; katman < 3; katman++) {
+        const std::filesystem::path path = std::filesystem::path(cikti_klasoru) /
+            (onek + "_conv" + std::to_string(katman + 1) + ".bmp");
+        write_grid_bmp(path.string(), ag.feature_maps(katman),
+                       ag.feature_map_shape(katman));
     }
 }
 

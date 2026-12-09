@@ -29,9 +29,9 @@ public:
     std::string model_path;
     std::string history_path;
 
-    void add_training_source(const DatasetSource& source);
-    void add_validation_source(const DatasetSource& source);
-    void add_test_source(const DatasetSource& source);
+    void add_training_source(const DatasetSource& kaynak);
+    void add_validation_source(const DatasetSource& kaynak);
+    void add_test_source(const DatasetSource& kaynak);
 };
 
 AppConfig* load_config(const std::string& path);

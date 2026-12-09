@@ -15,200 +15,204 @@ using namespace handwriting;
 
 namespace {
 
-Dataset* load_sources(const DatasetSource* sources, int count, int classes) {
-    if (!sources || count <= 0) return nullptr;
-    Dataset* combined = new Dataset(28, 28, classes);
+Dataset* load_sources(const DatasetSource* kaynaklar, int sayi, int classes) {
+    if (!kaynaklar || sayi <= 0) {
+        return nullptr;
+    }
+    Dataset* birlesik_veri = new Dataset(28, 28, classes);
     try {
-        for (int i = 0; i < count; ++i) {
-            Dataset* part = load_idx_dataset(sources[i], classes);
-            combined->append(*part);
-            delete part;
+        for (int i = 0; i < sayi; i++) {
+            Dataset* parca = load_idx_dataset(kaynaklar[i], classes);
+            birlesik_veri->append(*parca);
+            delete parca;
         }
     } catch (...) {
-        delete combined;
+        delete birlesik_veri;
         throw;
     }
-    return combined;
+    return birlesik_veri;
 }
 
-void print_epoch(const EpochReport& report, void*) {
-    std::cout << "Epoch " << report.epoch
-              << " train_loss=" << std::fixed << std::setprecision(6) << report.training_loss
-              << " train_acc=" << std::setprecision(2) << report.training_accuracy << "%"
-              << " val_loss=" << std::setprecision(6) << report.validation_loss
-              << " val_acc=" << std::setprecision(2) << report.validation_accuracy << "%\n";
+void print_epoch(const EpochReport& rapor, void*) {
+    std::cout << "Epoch " << rapor.epoch
+              << " train_loss=" << std::fixed << std::setprecision(6) << rapor.training_loss
+              << " train_acc=" << std::setprecision(2) << rapor.training_accuracy << "%"
+              << " val_loss=" << std::setprecision(6) << rapor.validation_loss
+              << " val_acc=" << std::setprecision(2) << rapor.validation_accuracy << "%\n";
 }
 
-void print_metrics(const char* title, const Metrics& metrics) {
-    std::cout << title << ": loss=" << metrics.loss
-              << " accuracy=" << metrics.accuracy << "%\n";
+void print_metrics(const char* baslik, const Metrics& metrikler) {
+    std::cout << baslik << ": loss=" << metrikler.loss
+              << " accuracy=" << metrikler.accuracy << "%\n";
     std::cout << "Confusion matrix (satir=gercek, sutun=tahmin):\n";
-    for (int row = 0; row < metrics.class_count; ++row) {
-        for (int col = 0; col < metrics.class_count; ++col) {
-            std::cout << metrics.confusion_matrix[
-                static_cast<std::size_t>(row) * metrics.class_count + col];
-            if (col + 1 < metrics.class_count) std::cout << ' ';
+    for (int satir = 0; satir < metrikler.class_count; satir++) {
+        for (int sutun = 0; sutun < metrikler.class_count; sutun++) {
+            std::cout << metrikler.confusion_matrix[
+                static_cast<std::size_t>(satir) * metrikler.class_count + sutun];
+            if (sutun + 1 < metrikler.class_count) {
+                std::cout << ' ';
+            }
         }
         std::cout << '\n';
     }
 }
 
-int train_command(const std::string& config_path) {
-    AppConfig* config = load_config(config_path);
-    Dataset* all_training = nullptr;
-    Dataset* training = nullptr;
-    Dataset* validation = nullptr;
-    Dataset* test = nullptr;
-    std::string* class_names = nullptr;
-    CNN* model = nullptr;
-    EpochReport* reports = nullptr;
+int train_command(const std::string& ayar_dosyasi_yolu) {
+    AppConfig* ayarlar = load_config(ayar_dosyasi_yolu);
+    Dataset* tum_egitim = nullptr;
+    Dataset* egitim = nullptr;
+    Dataset* dogrulama = nullptr;
+    Dataset* test_verisi = nullptr;
+    std::string* sinif_adlari = nullptr;
+    CNN* ag = nullptr;
+    EpochReport* raporlar = nullptr;
     try {
-        if (config->training_source_count == 0) {
+        if (ayarlar->training_source_count == 0) {
             throw std::runtime_error("Config en az bir train_source icermeli");
         }
-        if (config->class_names_path.empty()) {
+        if (ayarlar->class_names_path.empty()) {
             throw std::runtime_error("Config class_names dosyasini belirtmeli");
         }
-        all_training = load_sources(config->training_sources,
-                                    config->training_source_count,
-                                    config->architecture.output_classes);
-        if (config->validation_source_count > 0) {
-            training = all_training;
-            all_training = nullptr;
-            validation = load_sources(config->validation_sources,
-                                      config->validation_source_count,
-                                      config->architecture.output_classes);
+        tum_egitim = load_sources(ayarlar->training_sources,
+                                    ayarlar->training_source_count,
+                                    ayarlar->architecture.output_classes);
+        if (ayarlar->validation_source_count > 0) {
+            egitim = tum_egitim;
+            tum_egitim = nullptr;
+            dogrulama = load_sources(ayarlar->validation_sources,
+                                      ayarlar->validation_source_count,
+                                      ayarlar->architecture.output_classes);
         } else {
-            split_dataset_three_way(*all_training, config->validation_ratio,
-                                    config->test_ratio,
-                                    config->training.shuffle_seed,
-                                    training, validation, test);
-            delete all_training;
-            all_training = nullptr;
+            split_dataset_three_way(*tum_egitim, ayarlar->validation_ratio,
+                                    ayarlar->test_ratio,
+                                    ayarlar->training.shuffle_seed,
+                                    egitim, dogrulama, test_verisi);
+            delete tum_egitim;
+            tum_egitim = nullptr;
         }
-        if (config->test_source_count > 0) {
-            delete test;
-            test = load_sources(config->test_sources, config->test_source_count,
-                                config->architecture.output_classes);
+        if (ayarlar->test_source_count > 0) {
+            delete test_verisi;
+            test_verisi = load_sources(ayarlar->test_sources, ayarlar->test_source_count,
+                                ayarlar->architecture.output_classes);
         }
-        class_names = load_class_names(config->class_names_path,
-                                       config->architecture.output_classes);
-        model = new CNN(config->architecture, config->training.shuffle_seed);
-        int report_count = 0;
-        reports = Trainer::train(*model, *training, validation,
-                                 config->training, report_count, print_epoch);
-        model->save(config->model_path, class_names,
-                    config->architecture.output_classes,
+        sinif_adlari = load_class_names(ayarlar->class_names_path,
+                                       ayarlar->architecture.output_classes);
+        ag = new CNN(ayarlar->architecture, ayarlar->training.shuffle_seed);
+        int rapor_sayisi = 0;
+        raporlar = Trainer::train(*ag, *egitim, dogrulama,
+                                 ayarlar->training, rapor_sayisi, print_epoch);
+        ag->save(ayarlar->model_path, sinif_adlari,
+                    ayarlar->architecture.output_classes,
                     "28x28 grayscale [0,1]; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
-        save_training_history(config->history_path, reports, report_count);
-        std::cout << "Model kaydedildi: " << config->model_path << '\n';
-        std::cout << "Egitim gecmisi kaydedildi: " << config->history_path << '\n';
-        if (test && !test->empty()) {
-            Metrics* metrics = Trainer::evaluate(*model, *test);
-            print_metrics("Test", *metrics);
-            delete metrics;
+        save_training_history(ayarlar->history_path, raporlar, rapor_sayisi);
+        std::cout << "Model kaydedildi: " << ayarlar->model_path << '\n';
+        std::cout << "Egitim gecmisi kaydedildi: " << ayarlar->history_path << '\n';
+        if (test_verisi && !test_verisi->empty()) {
+            Metrics* metrikler = Trainer::evaluate(*ag, *test_verisi);
+            print_metrics("Test", *metrikler);
+            delete metrikler;
         }
-        delete[] reports;
-        delete model;
-        delete[] class_names;
-        delete training;
-        delete validation;
-        delete test;
-        delete config;
+        delete[] raporlar;
+        delete ag;
+        delete[] sinif_adlari;
+        delete egitim;
+        delete dogrulama;
+        delete test_verisi;
+        delete ayarlar;
         return EXIT_SUCCESS;
     } catch (...) {
-        delete[] reports;
-        delete model;
-        delete[] class_names;
-        delete all_training;
-        delete training;
-        delete validation;
-        delete test;
-        delete config;
+        delete[] raporlar;
+        delete ag;
+        delete[] sinif_adlari;
+        delete tum_egitim;
+        delete egitim;
+        delete dogrulama;
+        delete test_verisi;
+        delete ayarlar;
         throw;
     }
 }
 
-int test_command(const std::string& model_path, const std::string& config_path) {
-    AppConfig* config = load_config(config_path);
-    Dataset* all = nullptr;
-    Dataset* training = nullptr;
-    Dataset* validation = nullptr;
-    Dataset* test = nullptr;
-    CNN* model = nullptr;
-    std::string* class_names = nullptr;
+int test_command(const std::string& model_path, const std::string& ayar_dosyasi_yolu) {
+    AppConfig* ayarlar = load_config(ayar_dosyasi_yolu);
+    Dataset* tum_veri = nullptr;
+    Dataset* egitim = nullptr;
+    Dataset* dogrulama = nullptr;
+    Dataset* test_verisi = nullptr;
+    CNN* ag = nullptr;
+    std::string* sinif_adlari = nullptr;
     int class_count = 0;
-    std::string preprocessing;
+    std::string on_isleme;
     try {
-        model = CNN::load(model_path, class_names, class_count, preprocessing);
-        if (config->test_source_count > 0) {
-            test = load_sources(config->test_sources, config->test_source_count, class_count);
+        ag = CNN::load(model_path, sinif_adlari, class_count, on_isleme);
+        if (ayarlar->test_source_count > 0) {
+            test_verisi = load_sources(ayarlar->test_sources, ayarlar->test_source_count, class_count);
         } else {
-            all = load_sources(config->training_sources,
-                               config->training_source_count, class_count);
-            split_dataset_three_way(*all, config->validation_ratio, config->test_ratio,
-                                    config->training.shuffle_seed,
-                                    training, validation, test);
-            delete all;
-            all = nullptr;
+            tum_veri = load_sources(ayarlar->training_sources,
+                               ayarlar->training_source_count, class_count);
+            split_dataset_three_way(*tum_veri, ayarlar->validation_ratio, ayarlar->test_ratio,
+                                    ayarlar->training.shuffle_seed,
+                                    egitim, dogrulama, test_verisi);
+            delete tum_veri;
+            tum_veri = nullptr;
         }
-        Metrics* metrics = Trainer::evaluate(*model, *test);
-        print_metrics("Test", *metrics);
-        delete metrics;
-        delete test;
-        delete training;
-        delete validation;
-        delete model;
-        delete[] class_names;
-        delete config;
+        Metrics* metrikler = Trainer::evaluate(*ag, *test_verisi);
+        print_metrics("Test", *metrikler);
+        delete metrikler;
+        delete test_verisi;
+        delete egitim;
+        delete dogrulama;
+        delete ag;
+        delete[] sinif_adlari;
+        delete ayarlar;
         return EXIT_SUCCESS;
     } catch (...) {
-        delete test;
-        delete all;
-        delete training;
-        delete validation;
-        delete model;
-        delete[] class_names;
-        delete config;
+        delete test_verisi;
+        delete tum_veri;
+        delete egitim;
+        delete dogrulama;
+        delete ag;
+        delete[] sinif_adlari;
+        delete ayarlar;
         throw;
     }
 }
 
-int feature_command(const std::string& model_path, const std::string& config_path,
-                    std::size_t sample_index, const std::string& output_directory) {
-    AppConfig* config = load_config(config_path);
-    Dataset* all = nullptr;
-    Dataset* training = nullptr;
-    Dataset* validation = nullptr;
-    Dataset* test = nullptr;
-    CNN* model = nullptr;
-    std::string* class_names = nullptr;
+int feature_command(const std::string& model_path, const std::string& ayar_dosyasi_yolu,
+                    std::size_t ornek_indeksi, const std::string& cikti_klasoru) {
+    AppConfig* ayarlar = load_config(ayar_dosyasi_yolu);
+    Dataset* tum_veri = nullptr;
+    Dataset* egitim = nullptr;
+    Dataset* dogrulama = nullptr;
+    Dataset* test_verisi = nullptr;
+    CNN* ag = nullptr;
+    std::string* sinif_adlari = nullptr;
     int class_count = 0;
-    std::string preprocessing;
+    std::string on_isleme;
     try {
-        model = CNN::load(model_path, class_names, class_count, preprocessing);
-        all = load_sources(config->training_sources, config->training_source_count,
+        ag = CNN::load(model_path, sinif_adlari, class_count, on_isleme);
+        tum_veri = load_sources(ayarlar->training_sources, ayarlar->training_source_count,
                            class_count);
-        split_dataset_three_way(*all, config->validation_ratio, config->test_ratio,
-                                config->training.shuffle_seed,
-                                training, validation, test);
-        if (sample_index >= test->size()) {
+        split_dataset_three_way(*tum_veri, ayarlar->validation_ratio, ayarlar->test_ratio,
+                                ayarlar->training.shuffle_seed,
+                                egitim, dogrulama, test_verisi);
+        if (ornek_indeksi >= test_verisi->size()) {
             throw std::out_of_range("Feature map ornek indeksi test setinin disinda");
         }
-        model->forward(test->image(sample_index));
-        const int predicted_class =
-            model->predicted_class_for_target(test->label(sample_index));
-        FeatureMapExporter::export_all(*model, output_directory, "sample_" +
-                                       std::to_string(sample_index));
-        std::cout << "Gercek sinif: " << class_names[test->label(sample_index)]
-                  << " | Tahmin: " << class_names[predicted_class]
-                  << " | Feature map klasoru: " << output_directory << '\n';
-        delete all; delete training; delete validation; delete test;
-        delete model; delete[] class_names; delete config;
+        ag->forward(test_verisi->image(ornek_indeksi));
+        const int tahmin_sinifi =
+            ag->predicted_class_for_target(test_verisi->label(ornek_indeksi));
+        FeatureMapExporter::export_all(*ag, cikti_klasoru, "sample_" +
+                                       std::to_string(ornek_indeksi));
+        std::cout << "Gercek sinif: " << sinif_adlari[test_verisi->label(ornek_indeksi)]
+                  << " | Tahmin: " << sinif_adlari[tahmin_sinifi]
+                  << " | Feature map klasoru: " << cikti_klasoru << '\n';
+        delete tum_veri; delete egitim; delete dogrulama; delete test_verisi;
+        delete ag; delete[] sinif_adlari; delete ayarlar;
         return EXIT_SUCCESS;
     } catch (...) {
-        delete all; delete training; delete validation; delete test;
-        delete model; delete[] class_names; delete config;
+        delete tum_veri; delete egitim; delete dogrulama; delete test_verisi;
+        delete ag; delete[] sinif_adlari; delete ayarlar;
         throw;
     }
 }
@@ -230,25 +234,31 @@ int main(int argc, char** argv) {
         if (argc < 2) {
             return run_drawing_ui("");
         }
-        const std::string command = argv[1];
-        if (command == "train" && argc == 3) return train_command(argv[2]);
-        if (command == "test" && argc == 4) return test_command(argv[2], argv[3]);
-        if (command == "train-all" && argc == 2) {
+        const std::string komut = argv[1];
+        if (komut == "train" && argc == 3) {
+            return train_command(argv[2]);
+        }
+        if (komut == "test" && argc == 4) {
+            return test_command(argv[2], argv[3]);
+        }
+        if (komut == "train-all" && argc == 2) {
             return train_command("config/mnist_emnist_shared_heads.ini");
         }
-        if (command == "test-all" && argc == 2) {
+        if (komut == "test-all" && argc == 2) {
             return test_command("handwriting_shared_heads.model",
                                 "config/mnist_emnist_shared_heads.ini");
         }
-        if (command == "features" && argc == 6) {
+        if (komut == "features" && argc == 6) {
             return feature_command(argv[2], argv[3],
                                    static_cast<std::size_t>(std::stoull(argv[4])), argv[5]);
         }
-        if (command == "gui") return run_drawing_ui(argc >= 3 ? argv[2] : "");
+        if (komut == "gui") {
+            return run_drawing_ui(argc >= 3 ? argv[2] : "");
+        }
         usage();
         return EXIT_FAILURE;
-    } catch (const std::exception& error) {
-        std::cerr << "HATA: " << error.what() << '\n';
+    } catch (const std::exception& hata) {
+        std::cerr << "HATA: " << hata.what() << '\n';
         return EXIT_FAILURE;
     }
 }

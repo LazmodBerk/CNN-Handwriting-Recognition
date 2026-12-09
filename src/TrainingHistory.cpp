@@ -8,72 +8,88 @@
 
 namespace handwriting {
 
-void save_training_history(const std::string& path,
-                           const EpochReport* reports, int report_count) {
-    if (!reports || report_count <= 0) {
+void save_training_history(const std::string& dosya_yolu,
+                           const EpochReport* raporlar, int rapor_sayisi) {
+    if (!raporlar || rapor_sayisi <= 0) {
         throw std::invalid_argument("Kaydedilecek egitim gecmisi bos");
     }
-    const std::filesystem::path file(path);
-    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path());
-    std::ofstream stream(path);
-    if (!stream) throw std::runtime_error("Egitim gecmisi olusturulamadi: " + path);
-    stream << "epoch,train_loss,train_accuracy,validation_loss,validation_accuracy\n";
-    stream << std::setprecision(9);
-    for (int i = 0; i < report_count; ++i) {
-        const EpochReport& report = reports[i];
-        stream << report.epoch << ',' << report.training_loss << ','
-               << report.training_accuracy << ',' << report.validation_loss << ','
-               << report.validation_accuracy << '\n';
+    const std::filesystem::path dosya(dosya_yolu);
+    if (dosya.has_parent_path()) {
+        std::filesystem::create_directories(dosya.parent_path());
     }
-    if (!stream) throw std::runtime_error("Egitim gecmisi yazilamadi: " + path);
+    std::ofstream dosya_akisi(dosya_yolu);
+    if (!dosya_akisi) {
+        throw std::runtime_error("Egitim gecmisi olusturulamadi: " + dosya_yolu);
+    }
+    dosya_akisi << "epoch,train_loss,train_accuracy,validation_loss,validation_accuracy\n";
+    dosya_akisi << std::setprecision(9);
+    for (int i = 0; i < rapor_sayisi; i++) {
+        const EpochReport& rapor = raporlar[i];
+        dosya_akisi << rapor.epoch << ',' << rapor.training_loss << ','
+               << rapor.training_accuracy << ',' << rapor.validation_loss << ','
+               << rapor.validation_accuracy << '\n';
+    }
+    if (!dosya_akisi) {
+        throw std::runtime_error("Egitim gecmisi yazilamadi: " + dosya_yolu);
+    }
 }
 
-EpochReport* load_training_history(const std::string& path, int& report_count) {
-    report_count = 0;
-    std::ifstream stream(path);
-    if (!stream) throw std::runtime_error("Egitim gecmisi acilamadi: " + path);
-    std::string line;
-    std::getline(stream, line);
-    if (line != "epoch,train_loss,train_accuracy,validation_loss,validation_accuracy") {
+EpochReport* load_training_history(const std::string& dosya_yolu, int& rapor_sayisi) {
+    rapor_sayisi = 0;
+    std::ifstream dosya_akisi(dosya_yolu);
+    if (!dosya_akisi) {
+        throw std::runtime_error("Egitim gecmisi acilamadi: " + dosya_yolu);
+    }
+    std::string satir;
+    std::getline(dosya_akisi, satir);
+    if (satir != "epoch,train_loss,train_accuracy,validation_loss,validation_accuracy") {
         throw std::runtime_error("Egitim gecmisi CSV basligi gecersiz");
     }
-    int capacity = 16;
-    EpochReport* reports = new EpochReport[capacity];
+    int kapasite = 16;
+    EpochReport* raporlar = new EpochReport[kapasite];
     try {
-        while (std::getline(stream, line)) {
-            if (line.empty()) continue;
-            for (char& character : line) if (character == ',') character = ' ';
-            std::istringstream row(line);
-            EpochReport report{};
-            if (!(row >> report.epoch >> report.training_loss >> report.training_accuracy
-                      >> report.validation_loss >> report.validation_accuracy)) {
+        while (std::getline(dosya_akisi, satir)) {
+            if (satir.empty()) {
+                continue;
+            }
+            for (std::size_t j = 0; j < satir.size(); j++) {
+                if (satir[j] == ',') {
+                    satir[j] = ' ';
+                }
+            }
+            std::istringstream satir_akisi(satir);
+            EpochReport rapor{};
+            if (!(satir_akisi >> rapor.epoch >> rapor.training_loss >> rapor.training_accuracy
+                      >> rapor.validation_loss >> rapor.validation_accuracy)) {
                 throw std::runtime_error("Egitim gecmisi CSV satiri bozuk");
             }
-            if (report_count == capacity) {
-                capacity *= 2;
-                EpochReport* replacement = new EpochReport[capacity];
-                for (int i = 0; i < report_count; ++i) replacement[i] = reports[i];
-                delete[] reports;
-                reports = replacement;
+            if (rapor_sayisi == kapasite) {
+                kapasite *= 2;
+                EpochReport* yeni_dizi = new EpochReport[kapasite];
+                for (int i = 0; i < rapor_sayisi; i++) {
+                    yeni_dizi[i] = raporlar[i];
+                }
+                delete[] raporlar;
+                raporlar = yeni_dizi;
             }
-            reports[report_count++] = report;
+            raporlar[rapor_sayisi++] = rapor;
         }
     } catch (...) {
-        delete[] reports;
-        report_count = 0;
+        delete[] raporlar;
+        rapor_sayisi = 0;
         throw;
     }
-    if (report_count == 0) {
-        delete[] reports;
+    if (rapor_sayisi == 0) {
+        delete[] raporlar;
         throw std::runtime_error("Egitim gecmisi CSV dosyasi bos");
     }
-    return reports;
+    return raporlar;
 }
 
 std::string history_path_for_model(const std::string& model_path) {
-    const std::filesystem::path model(model_path);
-    return (model.parent_path() /
-            (model.stem().string() + "_history.csv")).string();
+    const std::filesystem::path ag(model_path);
+    return (ag.parent_path() /
+            (ag.stem().string() + "_history.csv")).string();
 }
 
 }  // namespace handwriting

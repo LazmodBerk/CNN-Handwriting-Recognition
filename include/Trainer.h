@@ -47,21 +47,21 @@ struct TrainingProgress {
     float running_accuracy;
 };
 
-typedef void (*EpochCallback)(const EpochReport& report, void* context);
+typedef void (*EpochCallback)(const EpochReport& rapor, void* context);
 typedef void (*TrainingProgressCallback)(const TrainingProgress& progress, void* context);
 
 class Trainer {
 public:
-    static EpochReport* train(CNN& model, Dataset& training,
+    static EpochReport* train(CNN& ag, Dataset& training,
                               const Dataset* validation,
-                              const TrainingOptions& options,
-                              int& report_count,
+                              const TrainingOptions& secenekler,
+                              int& rapor_sayisi,
                               EpochCallback callback = nullptr,
-                              void* callback_context = nullptr,
-                              TrainingProgressCallback progress_callback = nullptr,
-                              void* progress_context = nullptr,
-                              const std::atomic<bool>* cancel_requested = nullptr);
-    static Metrics* evaluate(CNN& model, const Dataset& dataset);
+                              void* geri_cagirim_baglam = nullptr,
+                              TrainingProgressCallback ilerleme_geri_cagrisi = nullptr,
+                              void* ilerleme_baglami = nullptr,
+                              const std::atomic<bool>* iptal_istegi = nullptr);
+    static Metrics* evaluate(CNN& ag, const Dataset& veri_kumesi);
 };
 
 }  // namespace handwriting

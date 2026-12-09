@@ -6,78 +6,88 @@
 
 namespace handwriting {
 
-MaxPoolingLayer::MaxPoolingLayer(int pool_size, int stride)
-    : pool_size_(pool_size), stride_(stride), output_(nullptr),
-      maximum_indices_(nullptr), input_gradient_(nullptr) {
-    if (pool_size <= 0 || stride <= 0) throw std::invalid_argument("Gecersiz pooling boyutu");
+MaxPoolingLayer::MaxPoolingLayer(int havuz_boyutu, int adim)
+    : havuz_boyutu_(havuz_boyutu), adim_(adim), ciktilar_(nullptr),
+      maksimum_indeksleri_(nullptr), girdi_gradyanlari_(nullptr) {
+    if (havuz_boyutu <= 0 || adim <= 0) {
+        throw std::invalid_argument("Gecersiz pooling boyutu");
+    }
 }
 
 MaxPoolingLayer::~MaxPoolingLayer() { release_buffers(); }
 
 void MaxPoolingLayer::release_buffers() {
-    delete[] output_;
-    delete[] maximum_indices_;
-    delete[] input_gradient_;
-    output_ = nullptr;
-    maximum_indices_ = nullptr;
-    input_gradient_ = nullptr;
+    delete[] ciktilar_;
+    delete[] maksimum_indeksleri_;
+    delete[] girdi_gradyanlari_;
+    ciktilar_ = nullptr;
+    maksimum_indeksleri_ = nullptr;
+    girdi_gradyanlari_ = nullptr;
 }
 
-const float* MaxPoolingLayer::forward(const float* input, const TensorShape& input_shape) {
-    if (!input || input_shape.elements() == 0) throw std::invalid_argument("Pooling girdisi gecersiz");
-    TensorShape next(input_shape.channels,
-                     (input_shape.height - pool_size_) / stride_ + 1,
-                     (input_shape.width - pool_size_) / stride_ + 1);
-    if (next.height <= 0 || next.width <= 0) throw std::invalid_argument("Pooling cikisi gecersiz");
-    if (!output_ || input_shape.channels != input_shape_.channels ||
-        input_shape.height != input_shape_.height || input_shape.width != input_shape_.width) {
+const float* MaxPoolingLayer::forward(const float* girdi, const TensorShape& girdi_boyutu) {
+    if (!girdi || girdi_boyutu.elements() == 0) {
+        throw std::invalid_argument("Pooling girdisi gecersiz");
+    }
+    TensorShape sonraki(girdi_boyutu.channels,
+                     (girdi_boyutu.height - havuz_boyutu_) / adim_ + 1,
+                     (girdi_boyutu.width - havuz_boyutu_) / adim_ + 1);
+    if (sonraki.height <= 0 || sonraki.width <= 0) {
+        throw std::invalid_argument("Pooling cikisi gecersiz");
+    }
+    if (!ciktilar_ || girdi_boyutu.channels != girdi_boyutu_.channels ||
+        girdi_boyutu.height != girdi_boyutu_.height || girdi_boyutu.width != girdi_boyutu_.width) {
         release_buffers();
-        input_shape_ = input_shape;
-        output_shape_ = next;
-        output_ = new float[output_shape_.elements()];
-        maximum_indices_ = new int[output_shape_.elements()];
-        input_gradient_ = new float[input_shape_.elements()];
+        girdi_boyutu_ = girdi_boyutu;
+        cikti_boyutu_ = sonraki;
+        ciktilar_ = new float[cikti_boyutu_.elements()];
+        maksimum_indeksleri_ = new int[cikti_boyutu_.elements()];
+        girdi_gradyanlari_ = new float[girdi_boyutu_.elements()];
     }
 
-    const float* input_data = input;
-    float* output_data = output_;
-    int* max_index_data = maximum_indices_;
-    for (int c = 0; c < input_shape_.channels; ++c) {
-        for (int oy = 0; oy < output_shape_.height; ++oy) {
-            for (int ox = 0; ox < output_shape_.width; ++ox) {
-                float maximum = -FLT_MAX;
-                int selected = -1;
-                for (int py = 0; py < pool_size_; ++py) {
-                    for (int px = 0; px < pool_size_; ++px) {
-                        const int iy = oy * stride_ + py;
-                        const int ix = ox * stride_ + px;
-                        const int offset = static_cast<int>(chw_index(
-                            c, iy, ix, input_shape_.height, input_shape_.width));
-                        const float value = *(input_data + offset);
-                        if (value > maximum) {
-                            maximum = value;
-                            selected = offset;
+    const float* girdi_verisi = girdi;
+    float* cikti_verisi = ciktilar_;
+    int* maksimum_indeks_verisi = maksimum_indeksleri_;
+    for (int kanal = 0; kanal < girdi_boyutu_.channels; kanal++) {
+        for (int cikti_satiri = 0; cikti_satiri < cikti_boyutu_.height; cikti_satiri++) {
+            for (int cikti_sutunu = 0; cikti_sutunu < cikti_boyutu_.width; cikti_sutunu++) {
+                float en_buyuk = -FLT_MAX;
+                int secilen_indeks = -1;
+                for (int pencere_satiri = 0; pencere_satiri < havuz_boyutu_; pencere_satiri++) {
+                    for (int pencere_sutunu = 0; pencere_sutunu < havuz_boyutu_; pencere_sutunu++) {
+                        const int girdi_y = cikti_satiri * adim_ + pencere_satiri;
+                        const int girdi_x = cikti_sutunu * adim_ + pencere_sutunu;
+                        const int indeks = static_cast<int>(chw_index(
+                            kanal, girdi_y, girdi_x, girdi_boyutu_.height, girdi_boyutu_.width));
+                        const float deger = girdi_verisi[indeks];
+                        if (deger > en_buyuk) {
+                            en_buyuk = deger;
+                            secilen_indeks = indeks;
                         }
                     }
                 }
-                const std::size_t output_offset = chw_index(
-                    c, oy, ox, output_shape_.height, output_shape_.width);
-                *(output_data + output_offset) = maximum;
-                *(max_index_data + output_offset) = selected;
+                const std::size_t cikti_indeksi = chw_index(
+                    kanal, cikti_satiri, cikti_sutunu, cikti_boyutu_.height, cikti_boyutu_.width);
+                cikti_verisi[cikti_indeksi] = en_buyuk;
+                maksimum_indeks_verisi[cikti_indeksi] = secilen_indeks;
             }
         }
     }
-    return output_;
+    return ciktilar_;
 }
 
-float* MaxPoolingLayer::backward(const float* output_gradient) {
-    if (!output_gradient || !maximum_indices_) throw std::logic_error("Pooling backward once forward ister");
-    std::fill(input_gradient_, input_gradient_ + input_shape_.elements(), 0.0F);
-    for (std::size_t i = 0; i < output_shape_.elements(); ++i) {
-        const int input_index = *(maximum_indices_ + i);
-        if (input_index >= 0) *(input_gradient_ + input_index) += *(output_gradient + i);
+float* MaxPoolingLayer::backward(const float* cikti_gradyani) {
+    if (!cikti_gradyani || !maksimum_indeksleri_) {
+        throw std::logic_error("Pooling backward once forward ister");
     }
-    return input_gradient_;
+    std::fill(girdi_gradyanlari_, girdi_gradyanlari_ + girdi_boyutu_.elements(), 0.0F);
+    for (std::size_t i = 0; i < cikti_boyutu_.elements(); i++) {
+        const int girdi_indeksi = maksimum_indeksleri_[i];
+        if (girdi_indeksi >= 0) {
+            girdi_gradyanlari_[girdi_indeksi] += cikti_gradyani[i];
+        }
+    }
+    return girdi_gradyanlari_;
 }
 
 }  // namespace handwriting
