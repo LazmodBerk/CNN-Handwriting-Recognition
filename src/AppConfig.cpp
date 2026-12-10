@@ -169,9 +169,6 @@ AppConfig* load_config(const string& path) {
             else if (key == "epochs") {
                 t.epochs = stoi(value);
             }
-            else if (key == "batch_size") {
-                t.batch_size = stoi(value);
-            }
             else if (key == "cpu_threads") {
                 t.cpu_threads = stoi(value);
             }

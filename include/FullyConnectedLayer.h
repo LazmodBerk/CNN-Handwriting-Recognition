@@ -21,9 +21,8 @@ public:
     const float* forward(const float* input);
     float* backward(const float* output_gradient);
     void zero_grad();
-    void step(float learning_rate, int batch_size);
+    void step(float learning_rate);
     void copy_parameters_from(const FullyConnectedLayer& other);
-    void add_gradients_from(const FullyConnectedLayer& other);
 
     int input_size() const { return input_size_; }
     int output_size() const { return output_size_; }

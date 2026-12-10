@@ -198,60 +198,10 @@ Metrics* evaluate_parallel(CNN& model, const Dataset& dataset,
     }
 }
 
-// Bir mini-batch egitilir: iscilere dagit, gradyanlari topla ve agirliklari guncelle.
-void train_batch(CNN& model, Dataset& training, const TrainingOptions& options,
-                 ParallelModelPool& pool, WorkerStats* batch_stats,
-                 int thread_count, size_t batch_begin, size_t batch_end,
-                 const atomic<bool>* cancel_requested,
-                 double& total_loss, size_t& correct) {
-    for (int i = 0; i < thread_count; i++) {
-        batch_stats[i].loss = 0.0;
-        batch_stats[i].correct = 0;
-        batch_stats[i].samples = 0;
-    }
-    pool.run([&](int worker_index) {
-        CNN& worker = pool.model(worker_index);
-        worker.copy_parameters_from(model);
-        worker.zero_grad();
-        WorkerStats& local = batch_stats[worker_index];
-        for (size_t sample = batch_begin + worker_index;
-             sample < batch_end; sample += thread_count) {
-            if (cancel_requested && cancel_requested->load()) {
-                return;
-            }
-            worker.forward(training.image(sample));
-            const int truth = training.label(sample);
-            const int prediction = worker.predicted_class_for_target(truth);
-            if (prediction == truth) {
-                ++local.correct;
-            }
-            local.loss += worker.backward(truth);
-            ++local.samples;
-        }
-    });
-    if (cancel_requested && cancel_requested->load()) {
-        throw runtime_error("Egitim kullanici tarafindan durduruldu");
-    }
-    model.zero_grad();
-    int batch_samples = 0;
-    for (int worker_index = 0; worker_index < thread_count; worker_index++) {
-        const WorkerStats& local =
-            batch_stats[worker_index];
-        if (local.samples == 0) {
-            continue;
-        }
-        model.add_gradients_from(pool.model(worker_index));
-        total_loss += local.loss;
-        correct += local.correct;
-        batch_samples += static_cast<int>(local.samples);
-    }
-    model.step(options.learning_rate, batch_samples);
-}
-
 }  // namespace
 
 TrainingOptions::TrainingOptions()
-    : epochs(10), batch_size(16), cpu_threads(0), learning_rate(0.01F),
+    : epochs(10), cpu_threads(0), learning_rate(0.01F),
       shuffle_seed(2026U) {}
 
 Metrics::Metrics(int classes)
@@ -282,20 +232,22 @@ EpochReport* Trainer::train(CNN& model, Dataset& training,
     if (training.empty()) {
         throw invalid_argument("Egitim dataset'i bos");
     }
-    if (options.epochs <= 0 || options.batch_size <= 0 || options.cpu_threads < 0 ||
+    if (options.epochs <= 0 || options.cpu_threads < 0 ||
         options.learning_rate <= 0.0F) {
         throw invalid_argument("Egitim parametreleri gecersiz");
     }
     const int requested_threads = options.cpu_threads == 0
         ? automatic_thread_count() : options.cpu_threads;
-    const int thread_count = max(1, min({requested_threads,
-        options.batch_size, static_cast<int>(training.size())}));
-    ParallelModelPool pool(model.architecture(), thread_count);
-    WorkerStats* batch_stats = nullptr;
+    // Only evaluation uses independent model copies.
+    const int thread_count = validation && !validation->empty()
+        ? max(1, min(requested_threads, static_cast<int>(validation->size()))) : 1;
+    ParallelModelPool* pool = nullptr;
     report_count = options.epochs;
     EpochReport* reports = nullptr;
     try {
-        batch_stats = new WorkerStats[thread_count];
+        if (validation && !validation->empty()) {
+            pool = new ParallelModelPool(model.architecture(), thread_count);
+        }
         reports = new EpochReport[report_count];
         for (int epoch = 0; epoch < options.epochs; epoch++) {
             if (cancel_requested && cancel_requested->load()) {
@@ -304,26 +256,34 @@ EpochReport* Trainer::train(CNN& model, Dataset& training,
             training.shuffle(options.shuffle_seed + static_cast<uint32_t>(epoch));
             double total_loss = 0.0;
             size_t correct = 0;
-            for (size_t batch_begin = 0; batch_begin < training.size();
-                 batch_begin += static_cast<size_t>(options.batch_size)) {
+            for (size_t sample = 0; sample < training.size(); sample++) {
                 if (cancel_requested && cancel_requested->load()) {
                     throw runtime_error("Egitim kullanici tarafindan durduruldu");
                 }
-                const size_t batch_end = min(training.size(),
-                    batch_begin + static_cast<size_t>(options.batch_size));
-                train_batch(model, training, options, pool, batch_stats,
-                            thread_count, batch_begin, batch_end, cancel_requested,
-                            total_loss, correct);
-                if (progress_callback) {
+                model.zero_grad();
+                model.forward(training.image(sample));
+                const int truth = training.label(sample);
+                const int prediction = model.predicted_class_for_target(truth);
+                if (prediction == truth) {
+                    ++correct;
+                }
+                total_loss += model.backward(truth);
+                model.step(options.learning_rate, truth);
+
+                const size_t processed = sample + 1;
+                // Limit UI notifications without changing the update frequency.
+                const size_t progress_interval = max(size_t(1), training.size() / 1000);
+                if (progress_callback &&
+                    (processed % progress_interval == 0 || processed == training.size())) {
                     TrainingProgress progress{};
                     progress.epoch = epoch + 1;
                     progress.total_epochs = options.epochs;
-                    progress.processed_samples = batch_end;
+                    progress.processed_samples = processed;
                     progress.total_samples = training.size();
                     progress.running_loss = static_cast<float>(
-                        total_loss / (batch_end));
+                        total_loss / (processed));
                     progress.running_accuracy = 100.0F * (correct) /
-                                                (batch_end);
+                                                (processed);
                     progress_callback(progress, progress_context);
                 }
             }
@@ -337,7 +297,7 @@ EpochReport* Trainer::train(CNN& model, Dataset& training,
             report.validation_loss = 0.0F;
             report.validation_accuracy = 0.0F;
             if (validation && !validation->empty()) {
-                Metrics* validation_metrics = evaluate_parallel(model, *validation, pool);
+                Metrics* validation_metrics = evaluate_parallel(model, *validation, *pool);
                 report.validation_loss = validation_metrics->loss;
                 report.validation_accuracy = validation_metrics->accuracy;
                 delete validation_metrics;
@@ -347,11 +307,11 @@ EpochReport* Trainer::train(CNN& model, Dataset& training,
             }
         }
     } catch (...) {
-        delete[] batch_stats;
+        delete pool;
         delete[] reports;
         throw;
     }
-    delete[] batch_stats;
+    delete pool;
     return reports;
 }
 

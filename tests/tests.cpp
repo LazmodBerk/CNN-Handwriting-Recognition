@@ -102,7 +102,7 @@ void test_convolution_forward_and_gradient() {
     const float numerical = (plus - minus) / (2.0F * epsilon);
     check(close(analytical, numerical, 2.0e-2F), "Convolution finite-difference gradient");
     const float before_step = weights[0];
-    layer.step(0.01F, 1);
+    layer.step(0.01F);
     check(weights[0] != before_step, "Convolution agirligi SGD ile guncellendi");
 }
 
@@ -156,7 +156,7 @@ void test_dense_forward_and_gradient() {
     const float numerical = (plus - minus) / (2.0F * epsilon);
     check(close(analytical, numerical, 2.0e-3F), "FC finite-difference gradient");
     const float before_step = weights[1];
-    layer.step(0.01F, 1);
+    layer.step(0.01F);
     check(weights[1] != before_step, "FC agirligi SGD ile guncellendi");
 }
 
@@ -372,7 +372,6 @@ void test_training_loop() {
     }
     TrainingOptions options;
     options.epochs = 1;
-    options.batch_size = 2;
     options.learning_rate = 0.005F;
     int report_count = 0;
     progress_events = 0;
@@ -380,7 +379,7 @@ void test_training_loop() {
                                           nullptr, nullptr, capture_progress, nullptr);
     check(report_count == 1 && isfinite(reports[0].training_loss) &&
           reports[0].training_accuracy >= 0.0F,
-          "Mini-batch SGD egitim dongusu");
+          "Ornek basina SGD egitim dongusu");
     check(progress_events > 0 && last_progress.processed_samples == dataset.size() &&
           last_progress.total_samples == dataset.size(),
           "Egitim ici canli ilerleme bildirimi");
@@ -400,6 +399,81 @@ void test_training_loop() {
         cancelled = true;
     }
     check(cancelled, "Egitimi guvenli durdurma");
+}
+
+void test_single_sample_sgd() {
+    Architecture architecture = tiny_architecture(2);
+    architecture.output_classes = 36;
+    architecture.separate_output_heads = true;
+    CNN model(architecture, 93U);
+    CNN reference(architecture, 93U);
+    Dataset training(8, 8, 36);
+    Dataset ordered(8, 8, 36);
+    Dataset validation(8, 8, 36);
+    float image[64]{};
+    image[10] = 1.0F;
+    training.append(image, 3);
+    ordered.append(image, 3);
+    validation.append(image, 3);
+    memset(image, 0, sizeof(image));
+    image[35] = 1.0F;
+    training.append(image, 12);
+    ordered.append(image, 12);
+    validation.append(image, 12);
+
+    TrainingOptions options;
+    options.epochs = 1;
+    options.cpu_threads = 2;
+    options.learning_rate = 0.005F;
+    ordered.shuffle(options.shuffle_seed);
+    bool inactive_head_unchanged = true;
+    for (size_t sample = 0; sample < ordered.size(); sample++) {
+        const int truth = ordered.label(sample);
+        FullyConnectedLayer* inactive = reference.fully_connected(truth < 10 ? 2 : 1);
+        float* before = new float[inactive->weight_count()];
+        float* before_bias = new float[inactive->output_size()];
+        memcpy(before, inactive->weights(), sizeof(float) * inactive->weight_count());
+        memcpy(before_bias, inactive->biases(), sizeof(float) * inactive->output_size());
+        reference.zero_grad();
+        reference.forward(ordered.image(sample));
+        reference.backward(truth);
+        reference.step(options.learning_rate, truth);
+        inactive_head_unchanged = inactive_head_unchanged &&
+            memcmp(before, inactive->weights(), sizeof(float) * inactive->weight_count()) == 0 &&
+            memcmp(before_bias, inactive->biases(), sizeof(float) * inactive->output_size()) == 0;
+        delete[] before;
+        delete[] before_bias;
+    }
+    check(inactive_head_unchanged, "SGD yalnizca ilgili cikis basligini gunceller");
+
+    int report_count = 0;
+    EpochReport* reports = Trainer::train(model, training, &validation, options, report_count);
+    bool matches = true;
+    for (int i = 0; i < 3; i++) {
+        ConvolutionLayer* actual = model.convolution(i);
+        ConvolutionLayer* expected = reference.convolution(i);
+        for (int j = 0; j < actual->weight_count(); j++) {
+            matches = matches && close(actual->weights()[j], expected->weights()[j], 1.0e-6F);
+        }
+        for (int j = 0; j < actual->output_channels(); j++) {
+            matches = matches && close(actual->biases()[j], expected->biases()[j], 1.0e-6F);
+        }
+    }
+    for (int i = 0; i < model.fully_connected_count(); i++) {
+        FullyConnectedLayer* actual = model.fully_connected(i);
+        FullyConnectedLayer* expected = reference.fully_connected(i);
+        for (int j = 0; j < actual->weight_count(); j++) {
+            matches = matches && close(actual->weights()[j], expected->weights()[j], 1.0e-6F);
+        }
+        for (int j = 0; j < actual->output_size(); j++) {
+            matches = matches && close(actual->biases()[j], expected->biases()[j], 1.0e-6F);
+        }
+    }
+    check(matches, "Trainer ornek basina SGD ile ayni parametreleri uretir; validation degistirmez");
+    check(report_count == 1 && isfinite(reports[0].validation_loss) &&
+          reports[0].validation_accuracy >= 0.0F && reports[0].validation_accuracy <= 100.0F,
+          "Ornek basina SGD sonrasinda validation");
+    delete[] reports;
 }
 
 void test_three_way_split_and_feature_maps() {
@@ -475,7 +549,6 @@ void test_cuda_training_loop() {
     }
     TrainingOptions options;
     options.epochs = 1;
-    options.batch_size = 3;
     options.learning_rate = 0.001F;
     int report_count = 0;
     EpochReport* reports = CudaTrainer::train(
@@ -495,7 +568,6 @@ void test_cuda_training_loop() {
     memset(sample, 0, sizeof(sample));
     sample[35] = 1.0F;
     multi_head_dataset.append(sample, 12);
-    options.batch_size = 2;
     reports = CudaTrainer::train(
         multi_head_model, multi_head_dataset, nullptr, options, report_count);
     check(report_count == 1 && isfinite(reports[0].training_loss),
@@ -518,6 +590,7 @@ int main() {
         test_preprocessing();
         test_idx_loader();
         test_training_loop();
+        test_single_sample_sgd();
         test_three_way_split_and_feature_maps();
         test_training_history_csv();
 #ifdef HANDWRITING_HAS_CUDA

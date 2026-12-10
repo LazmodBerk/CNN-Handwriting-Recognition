@@ -253,16 +253,12 @@ void ConvolutionLayer::zero_grad() {
     fill(bias_gradients_, bias_gradients_ + output_channels_, 0.0F);
 }
 
-void ConvolutionLayer::step(float learning_rate, int batch_size) {
-    if (batch_size <= 0) {
-        throw invalid_argument("Batch size sifirdan buyuk olmali");
-    }
-    const float scale = learning_rate / (batch_size);
+void ConvolutionLayer::step(float learning_rate) {
     for (int i = 0; i < weight_count(); i++) {
-        weights_[i] -= scale * weight_gradients_[i];
+        weights_[i] -= learning_rate * weight_gradients_[i];
     }
     for (int i = 0; i < output_channels_; i++) {
-        biases_[i] -= scale * bias_gradients_[i];
+        biases_[i] -= learning_rate * bias_gradients_[i];
     }
 }
 
@@ -275,20 +271,6 @@ void ConvolutionLayer::copy_parameters_from(const ConvolutionLayer& other) {
     }
     copy(other.weights_, other.weights_ + weight_count(), weights_);
     copy(other.biases_, other.biases_ + output_channels_, biases_);
-}
-
-void ConvolutionLayer::add_gradients_from(const ConvolutionLayer& other) {
-    if (input_channels_ != other.input_channels_ ||
-        output_channels_ != other.output_channels_ ||
-        kernel_size_ != other.kernel_size_) {
-        throw invalid_argument("Convolution gradient boyutlari uyusmuyor");
-    }
-    for (int i = 0; i < weight_count(); i++) {
-        weight_gradients_[i] += other.weight_gradients_[i];
-    }
-    for (int i = 0; i < output_channels_; i++) {
-        bias_gradients_[i] += other.bias_gradients_[i];
-    }
 }
 
 void ConvolutionLayer::write(ostream& stream) const {

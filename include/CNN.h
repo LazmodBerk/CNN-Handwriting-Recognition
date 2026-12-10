@@ -38,9 +38,8 @@ public:
     const float* forward(const float* input);
     float backward(int target_class);
     void zero_grad();
-    void step(float learning_rate, int batch_size);
+    void step(float learning_rate, int target_class);
     void copy_parameters_from(const CNN& other);
-    void add_gradients_from(const CNN& other);
     Prediction* predict(const float* input);
 
     const Architecture& architecture() const { return architecture_; }
@@ -71,8 +70,6 @@ private:
     float* logits_;
     float* probabilities_;
     int shared_fully_connected_count_;
-    int digit_batch_samples_;
-    int letter_batch_samples_;
 
     void backward_feature_layers(float* gradient);
     void validate_architecture() const;

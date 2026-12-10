@@ -16,7 +16,6 @@ using std::uint64_t;
 
 struct TrainingOptions {
     int epochs;
-    int batch_size;
     int cpu_threads;
     float learning_rate;
     uint32_t shuffle_seed;

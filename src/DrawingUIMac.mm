@@ -613,7 +613,7 @@ struct MacTrainingContext {
             model = new handwriting::CNN(config->architecture, config->training.shuffle_seed);
             ostringstream split;
             split << "Train=" << training->size() << " | Validation=" << validation->size()
-                  << " | Test=" << test->size() << " | CPU thread="
+                  << " | Test=" << test->size() << " | Eğitim: tek CNN | Validation CPU thread="
                   << (config->training.cpu_threads == 0
                           ? static_cast<int>(thread::hardware_concurrency())
                           : config->training.cpu_threads);

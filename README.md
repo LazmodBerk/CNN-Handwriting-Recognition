@@ -17,8 +17,8 @@ index = (channel * height + row) * width + column
 ```
 
 Her `new[]` tahsisinin sahibi ilgili sinif olup destructor'da `delete[]` edilir.
-Yalnizca cok cekirdekli egitim zamanlayicisi, worker nesnelerini guvenli yonetmek
-icin standart kutuphane kapsayicilarini kullanir.
+Egitim tek CNN nesnesiyle ornek basina SGD uygular. Dogrulama ve test icin
+bagimsiz model kopyalari kullanilir.
 
 ## Mimari
 
@@ -35,7 +35,7 @@ icin standart kutuphane kapsayicilarini kullanir.
 
 Convolution ve ReLU ayri katman siniflaridir. Forward, backward, convolution
 kernel/bias gradyanlari, ReLU backward, max-pool backward ve
-mini-batch SGD tamamen C++ kodudur.
+ornek basina SGD tamamen C++ kodudur.
 
 ## Veri durumu
 
@@ -159,10 +159,13 @@ Yerel `darknet-master` kopyasindaki `convolutional_layer.c`,
 dosyalarinin forward/backward, duz bellek ve pooling-index yaklasimlari
 incelendi. Darknet kaynak dosyalari projeye baglanmadi veya kopyalanmadi.
 Yerel kopyadaki lisans Darknet'i public domain olarak tanimliyor.
-# CPU eğitim hızlandırması
+## CPU egitimi ve degerlendirme
 
-Eğitim motoru batch içindeki örnekleri bağımsız model kopyalarıyla CPU çekirdeklerine
-dağıtır ve gradientleri batch sonunda güvenli biçimde birleştirir. CNN katmanları ve
-rakam/harf çıkış başlıkları değişmez. `cpu_threads=0` otomatik çekirdek seçimi yapar;
-Bu arşivdeki iki config dosyasında `cpu_threads=6` ayarlıdır; `0` otomatik seçimdir.
+Her egitim ornegi icin gradyanlar sifirlanir; forward, backward ve SGD adimi
+sirayla uygulanir. Agirliklar her ornekten sonra guncellenir. Rakam/harf
+basliklarindan yalnizca gercek etikete ait baslik ve ortak katmanlar guncellenir.
+`cpu_threads` dogrulamadaki paralel degerlendirmeyi ayarlar; `0` otomatik secimdir.
+Test islemi otomatik thread sayisini kullanir.
 
+Depodaki mevcut model ve CSV onceki egitimden kalmadir; yeni egitim yonteminin
+basarisini temsil etmez. Yeni bir egitim yapildiginda bu dosyalar guncellenir.
