@@ -22,9 +22,8 @@ public:
     const float* forward(const float* input, int input_height, int input_width);
     float* backward(const float* output_gradient);
     void zero_grad();
-    void step(float learning_rate, int batch_size);
+    void step(float learning_rate);
     void copy_parameters_from(const ConvolutionLayer& other);
-    void add_gradients_from(const ConvolutionLayer& other);
 
     int input_channels() const { return input_channels_; }
     int output_channels() const { return output_channels_; }

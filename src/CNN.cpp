@@ -75,8 +75,7 @@ Prediction::~Prediction() { delete[] probabilities; }
 CNN::CNN(const Architecture& architecture, uint32_t seed)
     : architecture_(architecture), convolutions_(nullptr), relus_(nullptr), pools_(nullptr),
       fully_connected_layers_(nullptr), fully_connected_count_(0),
-      logits_(nullptr), probabilities_(nullptr), shared_fully_connected_count_(0),
-      digit_batch_samples_(0), letter_batch_samples_(0) {
+      logits_(nullptr), probabilities_(nullptr), shared_fully_connected_count_(0) {
     validate_architecture();
     mt19937 generator(seed);
 
@@ -312,11 +311,6 @@ float CNN::backward(int target_class) {
         const int head_index = shared_fully_connected_count_ + (digit ? 0 : 1);
         float* gradient = fully_connected_layers_[head_index]->backward(output_gradient);
         delete[] output_gradient;
-        if (digit) {
-            digit_batch_samples_++;
-        } else {
-            letter_batch_samples_++;
-        }
         for (int i = shared_fully_connected_count_ - 1; i >= 0; --i) {
             gradient = fully_connected_layers_[i]->backward(gradient);
         }
@@ -355,24 +349,25 @@ void CNN::zero_grad() {
     for (int i = 0; i < fully_connected_count_; i++) {
         fully_connected_layers_[i]->zero_grad();
     }
-    digit_batch_samples_ = 0;
-    letter_batch_samples_ = 0;
 }
 
-void CNN::step(float learning_rate, int batch_size) {
-    for (int i = 0; i < 3; i++) {
-        convolutions_[i]->step(learning_rate, batch_size);
+void CNN::step(float learning_rate, int target_class) {
+    if (target_class < 0 || target_class >= architecture_.output_classes) {
+        throw out_of_range("Hedef sinif model araligi disinda");
     }
-    for (int i = 0; i < fully_connected_count_; i++) {
-        int divisor = batch_size;
-        if (architecture_.separate_output_heads && i >= shared_fully_connected_count_) {
-            divisor = i == shared_fully_connected_count_
-                ? digit_batch_samples_ : letter_batch_samples_;
-            if (divisor == 0) {
-                continue;
-            }
+    for (int i = 0; i < 3; i++) {
+        convolutions_[i]->step(learning_rate);
+    }
+    if (architecture_.separate_output_heads) {
+        for (int i = 0; i < shared_fully_connected_count_; i++) {
+            fully_connected_layers_[i]->step(learning_rate);
         }
-        fully_connected_layers_[i]->step(learning_rate, divisor);
+        const int head_index = shared_fully_connected_count_ + (target_class < 10 ? 0 : 1);
+        fully_connected_layers_[head_index]->step(learning_rate);
+    } else {
+        for (int i = 0; i < fully_connected_count_; i++) {
+            fully_connected_layers_[i]->step(learning_rate);
+        }
     }
 }
 
@@ -388,22 +383,6 @@ void CNN::copy_parameters_from(const CNN& other) {
     for (int i = 0; i < fully_connected_count_; i++) {
         fully_connected_layers_[i]->copy_parameters_from(*other.fully_connected_layers_[i]);
     }
-}
-
-void CNN::add_gradients_from(const CNN& other) {
-    if (fully_connected_count_ != other.fully_connected_count_ ||
-        architecture_.output_classes != other.architecture_.output_classes ||
-        architecture_.separate_output_heads != other.architecture_.separate_output_heads) {
-        throw invalid_argument("CNN mimarileri gradient birlestirme icin uyusmuyor");
-    }
-    for (int i = 0; i < 3; i++) {
-        convolutions_[i]->add_gradients_from(*other.convolutions_[i]);
-    }
-    for (int i = 0; i < fully_connected_count_; i++) {
-        fully_connected_layers_[i]->add_gradients_from(*other.fully_connected_layers_[i]);
-    }
-    digit_batch_samples_ += other.digit_batch_samples_;
-    letter_batch_samples_ += other.letter_batch_samples_;
 }
 
 int CNN::predicted_class_for_target(int target_class) const {
