@@ -160,6 +160,74 @@ void test_dense_forward_and_gradient() {
     check(weights[1] != before_step, "FC agirligi SGD ile guncellendi");
 }
 
+void test_sigmoid_squared_error() {
+    mt19937 generator(19U);
+    FullyConnectedLayer layer(2, 1, true, generator);
+    float input[2] = {2.0F, 3.0F};
+    layer.weights()[0] = 0.0F;
+    layer.weights()[1] = 0.0F;
+    layer.biases()[0] = 0.0F;
+    const float output = layer.forward(input)[0];
+    check(close(output, 0.5F), "Sigmoid net=0 icin cikis 0.5");
+    const float error[1] = {output - 1.0F};
+    layer.zero_grad();
+    layer.backward(error);
+    check(close(layer.weight_gradients()[0], -0.25F) &&
+          close(layer.weight_gradients()[1], -0.375F),
+          "Sigmoid kare hata zincir kurali");
+    const float epsilon = 0.001F;
+    layer.weights()[0] = epsilon;
+    float e = layer.forward(input)[0] - 1.0F;
+    const float plus = 0.5F * e * e;
+    layer.weights()[0] = -epsilon;
+    e = layer.forward(input)[0] - 1.0F;
+    const float minus = 0.5F * e * e;
+    layer.weights()[0] = 0.0F;
+    check(close(layer.weight_gradients()[0], (plus - minus) / (2 * epsilon), 1.0e-4F),
+          "Sigmoid kare hata finite-difference gradient");
+    layer.step(0.1F);
+    e = layer.forward(input)[0] - 1.0F;
+    check(0.5F * e * e < 0.125F, "SGD kare hatayi azaltir");
+}
+
+void test_cnn_loss_consistency() {
+    Architecture architecture = tiny_architecture(2);
+    CNN model(architecture, 23U);
+    float image[64]{};
+    image[10] = 1.0F;
+    const float* o = model.forward(image);
+    float expected = 0.0F;
+    for (int i = 0; i < 3; i++) {
+        const float error = o[i] - (i == 1 ? 1.0F : 0.0F);
+        expected += 0.5F * error * error;
+    }
+    model.zero_grad();
+    check(close(model.backward(1), expected, 1.0e-6F),
+          "CNN backward yarim kare hata");
+    Dataset data(8, 8, 3);
+    data.append(image, 1);
+    Metrics* metrics = Trainer::evaluate(model, data);
+    check(close(metrics->loss, expected, 1.0e-6F),
+          "Validation/test ve egitim ayni kayip fonksiyonu");
+    delete metrics;
+    // Hem ortak FC hem cikis FC gradyanini sayisal turevle dogrula.
+    for (int i = 0; i < model.fully_connected_count(); i++) {
+        FullyConnectedLayer* fc = model.fully_connected(i);
+        const float original = fc->weights()[0];
+        const float analytical = fc->weight_gradients()[0];
+        const float epsilon = 0.001F;
+        fc->weights()[0] = original + epsilon;
+        model.forward(image);
+        const float plus = model.loss_for_target(1);
+        fc->weights()[0] = original - epsilon;
+        model.forward(image);
+        const float minus = model.loss_for_target(1);
+        fc->weights()[0] = original;
+        check(close(analytical, (plus - minus) / (2 * epsilon), 2.0e-4F),
+              "CNN FC sigmoid finite-difference gradient");
+    }
+}
+
 void test_max_pooling() {
     MaxPoolingLayer layer(2, 2);
     float input[16] = {1, 2, 3, 4, 5, 9, 7, 8, 1, 3, 2, 6, 4, 5, 8, 7};
@@ -181,8 +249,10 @@ void test_architectures() {
     Architecture two_fc = tiny_architecture(2);
     CNN model_two(two_fc, 11U);
     const float* probabilities = model_two.forward(input);
-    float sum = probabilities[0] + probabilities[1] + probabilities[2];
-    check(model_two.fully_connected_count() == 2 && close(sum, 1.0F, 1.0e-5F),
+    bool valid_scores = true;
+    for (int i = 0; i < 3; i++)
+        valid_scores = valid_scores && probabilities[i] >= 0.0F && probabilities[i] <= 1.0F;
+    check(model_two.fully_connected_count() == 2 && valid_scores,
           "3 Conv + 2 FC forward");
     model_two.zero_grad();
     const float loss_two = model_two.backward(1);
@@ -191,8 +261,10 @@ void test_architectures() {
     Architecture three_fc = tiny_architecture(3);
     CNN model_three(three_fc, 12U);
     probabilities = model_three.forward(input);
-    sum = probabilities[0] + probabilities[1] + probabilities[2];
-    check(model_three.fully_connected_count() == 3 && close(sum, 1.0F, 1.0e-5F),
+    valid_scores = true;
+    for (int i = 0; i < 3; i++)
+        valid_scores = valid_scores && probabilities[i] >= 0.0F && probabilities[i] <= 1.0F;
+    check(model_three.fully_connected_count() == 3 && valid_scores,
           "3 Conv + 3 FC forward");
     model_three.zero_grad();
     const float loss_three = model_three.backward(2);
@@ -216,18 +288,25 @@ void test_architectures() {
     multi_head.separate_output_heads = true;
     CNN shared_model(multi_head, 14U);
     probabilities = shared_model.forward(input);
-    float digit_sum = 0.0F;
-    float letter_sum = 0.0F;
-    for (int i = 0; i < 10; ++i) digit_sum += probabilities[i];
-    for (int i = 10; i < 36; ++i) letter_sum += probabilities[i];
-    check(shared_model.fully_connected_count() == 3 &&
-          close(digit_sum, 1.0F, 1.0e-5F) && close(letter_sum, 1.0F, 1.0e-5F),
-          "Ortak govde + iki bagimsiz softmax cikis basligi");
+    // Sifir agirlik ve bias: her sigmoid cikisi 0.5; normalize edilmez.
+    for (int h = 1; h <= 2; h++) {
+        FullyConnectedLayer* head = shared_model.fully_connected(h);
+        for (int i = 0; i < head->weight_count(); i++) head->weights()[i] = 0.0F;
+        for (int i = 0; i < head->output_size(); i++) head->biases()[i] = 0.0F;
+    }
+    probabilities = shared_model.forward(input);
+    bool all_half = true;
+    for (int i = 0; i < 36; i++) all_half = all_half && close(probabilities[i], 0.5F);
+    check(shared_model.fully_connected_count() == 3 && all_half,
+          "Ortak govde + iki bagimsiz sigmoid cikis basligi");
+    check(close(shared_model.loss_for_target(3), 1.25F) &&
+          close(shared_model.loss_for_target(12), 3.25F),
+          "Yarim kare hata sadece ilgili 10 veya 26 cikisi toplar");
     shared_model.zero_grad();
     const float digit_loss = shared_model.backward(3);
     shared_model.forward(input);
     const float letter_loss = shared_model.backward(12);
-    check(isfinite(digit_loss) && isfinite(letter_loss),
+    check(close(digit_loss, 1.25F) && close(letter_loss, 3.25F),
           "Rakam ve harf basliklari ayri backward");
 }
 
@@ -255,6 +334,22 @@ void test_model_io() {
     delete[] loaded_names;
     filesystem::remove(path);
 
+    // Eski model basligi sigmoid olarak yorumlanmamali.
+    {
+        ofstream legacy(path, ios::binary);
+        legacy.write("HWCNN02", 8);
+    }
+    bool rejected = false;
+    try {
+        CNN* old = CNN::load(path.string(), loaded_names, loaded_count, preprocessing);
+        delete old;
+        delete[] loaded_names;
+    } catch (const runtime_error&) {
+        rejected = true;
+    }
+    check(rejected, "Eski softmax model dosyasi reddedilir");
+    filesystem::remove(path);
+
     Architecture heads = tiny_architecture(2);
     heads.output_classes = 36;
     heads.separate_output_heads = true;
@@ -263,19 +358,17 @@ void test_model_io() {
     for (int i = 0; i < 36; ++i) head_names[i] = to_string(i);
     const filesystem::path head_path =
         filesystem::temp_directory_path() / "handwriting_heads_test.model";
-    head_model.forward(input);
+    const float* before_heads = head_model.forward(input);
     head_model.save(head_path.string(), head_names, 36, "shared heads");
     loaded_names = nullptr;
     loaded_count = 0;
     CNN* loaded_heads = CNN::load(head_path.string(), loaded_names,
                                   loaded_count, preprocessing);
     const float* loaded_probabilities = loaded_heads->forward(input);
-    float digit_sum = 0.0F;
-    float letter_sum = 0.0F;
-    for (int i = 0; i < 10; ++i) digit_sum += loaded_probabilities[i];
-    for (int i = 10; i < 36; ++i) letter_sum += loaded_probabilities[i];
-    check(loaded_heads->has_separate_output_heads() && loaded_count == 36 &&
-          close(digit_sum, 1.0F, 1.0e-5F) && close(letter_sum, 1.0F, 1.0e-5F),
+    bool same_heads = true;
+    for (int i = 0; i < 36; i++)
+        same_heads = same_heads && close(before_heads[i], loaded_probabilities[i], 1.0e-6F);
+    check(loaded_heads->has_separate_output_heads() && loaded_count == 36 && same_heads,
           "Iki baslikli model kaydet/yukle round-trip");
     delete loaded_heads;
     delete[] loaded_names;
@@ -584,6 +677,8 @@ int main() {
         test_convolution_forward_and_gradient();
         test_convolution_and_relu_are_separate();
         test_dense_forward_and_gradient();
+        test_sigmoid_squared_error();
+        test_cnn_loss_consistency();
         test_max_pooling();
         test_architectures();
         test_model_io();

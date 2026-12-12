@@ -37,12 +37,14 @@ public:
 
     const float* forward(const float* input);
     float backward(int target_class);
+    float loss_for_target(int target_class) const;
     void zero_grad();
     void step(float learning_rate, int target_class);
     void copy_parameters_from(const CNN& other);
     Prediction* predict(const float* input);
 
     const Architecture& architecture() const { return architecture_; }
+    // Legacy API name: independent sigmoid scores, not normalized probabilities.
     const float* probabilities() const { return probabilities_; }
     int probability_count() const { return architecture_.output_classes; }
     bool has_separate_output_heads() const { return architecture_.separate_output_heads; }
@@ -67,13 +69,11 @@ private:
     int fully_connected_count_;
     TensorShape conv_shapes_[3];
     TensorShape pool_shapes_[2];
-    float* logits_;
     float* probabilities_;
     int shared_fully_connected_count_;
 
     void backward_feature_layers(float* gradient);
     void validate_architecture() const;
-    static void stable_softmax(const float* logits, int count, float* probabilities);
 };
 
 }  // namespace handwriting

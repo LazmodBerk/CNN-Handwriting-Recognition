@@ -435,7 +435,7 @@ struct MacTrainingContext {
     [content addSubview:[self label:@"Model:" frame:NSMakeRect(20, 738, 60, 24)]];
     _modelField = [[NSTextField alloc] initWithFrame:NSMakeRect(82, 734, 875, 28)];
     _modelField.stringValue = handwriting::ns_string(handwriting::project_file(
-        "handwriting_shared_heads.model"));
+        "handwriting_shared_heads_sigmoid.model"));
     [content addSubview:_modelField];
     [content addSubview:[self button:@"Yükle" frame:NSMakeRect(970, 733, 90, 30)
                                 action:@selector(loadModelAction:)]];
@@ -729,8 +729,8 @@ struct MacTrainingContext {
                 break;
             }
             string name = className(top[slot]);
-            [result appendFormat:@"%d. %s (%.2f%%)\n",
-                slot + 1, name.c_str(), probabilities[top[slot]] * 100.0F];
+            [result appendFormat:@"%d. %s (skor: %.4f)\n",
+                slot + 1, name.c_str(), probabilities[top[slot]]];
         }
         // Son \n'i kaldır
         if (result.length > 0) {
