@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <random>
 #include <stdexcept>
 
@@ -15,6 +14,7 @@ namespace {
 
 const char kModelMagicV1[8] = {'H', 'W', 'C', 'N', 'N', '0', '1', '\0'};
 const char kModelMagicV2[8] = {'H', 'W', 'C', 'N', 'N', '0', '2', '\0'};
+const char kModelMagicV3[8] = {'H', 'W', 'C', 'N', 'N', '0', '3', '\0'};
 
 void write_int(ostream& stream, int value) {
     stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -75,7 +75,7 @@ Prediction::~Prediction() { delete[] probabilities; }
 CNN::CNN(const Architecture& architecture, uint32_t seed)
     : architecture_(architecture), convolutions_(nullptr), relus_(nullptr), pools_(nullptr),
       fully_connected_layers_(nullptr), fully_connected_count_(0),
-      logits_(nullptr), probabilities_(nullptr), shared_fully_connected_count_(0) {
+      probabilities_(nullptr), shared_fully_connected_count_(0) {
     validate_architecture();
     mt19937 generator(seed);
 
@@ -143,19 +143,18 @@ CNN::CNN(const Architecture& architecture, uint32_t seed)
             const int head_input = architecture_.fully_connected_layer_count == 2
                 ? architecture_.fc1_neurons : architecture_.fc2_neurons;
             fully_connected_layers_[shared_fully_connected_count_] =
-                new FullyConnectedLayer(head_input, 10, false, generator);
+                new FullyConnectedLayer(head_input, 10, true, generator);
             fully_connected_layers_[shared_fully_connected_count_ + 1] =
-                new FullyConnectedLayer(head_input, 26, false, generator);
+                new FullyConnectedLayer(head_input, 26, true, generator);
         } else if (fully_connected_count_ == 2) {
             fully_connected_layers_[1] = new FullyConnectedLayer(
-                architecture_.fc1_neurons, architecture_.output_classes, false, generator);
+                architecture_.fc1_neurons, architecture_.output_classes, true, generator);
         } else {
             fully_connected_layers_[1] = new FullyConnectedLayer(
                 architecture_.fc1_neurons, architecture_.fc2_neurons, true, generator);
             fully_connected_layers_[2] = new FullyConnectedLayer(
-                architecture_.fc2_neurons, architecture_.output_classes, false, generator);
+                architecture_.fc2_neurons, architecture_.output_classes, true, generator);
         }
-        logits_ = new float[architecture_.output_classes];
         probabilities_ = new float[architecture_.output_classes];
     } catch (...) {
         if (convolutions_) {
@@ -182,7 +181,6 @@ CNN::CNN(const Architecture& architecture, uint32_t seed)
         delete[] relus_;
         delete[] pools_;
         delete[] fully_connected_layers_;
-        delete[] logits_;
         delete[] probabilities_;
         throw;
     }
@@ -213,7 +211,6 @@ CNN::~CNN() {
     delete[] relus_;
     delete[] pools_;
     delete[] fully_connected_layers_;
-    delete[] logits_;
     delete[] probabilities_;
 }
 
@@ -238,24 +235,6 @@ void CNN::validate_architecture() const {
     }
 }
 
-void CNN::stable_softmax(const float* logits, int count, float* probabilities) {
-    float maximum = *logits;
-    for (int i = 1; i < count; i++) {
-        maximum = max(maximum, logits[i]);
-    }
-    float sum = 0.0F;
-    for (int i = 0; i < count; i++) {
-        probabilities[i] = exp(logits[i] - maximum);
-        sum += probabilities[i];
-    }
-    if (sum <= numeric_limits<float>::min()) {
-        throw runtime_error("Softmax toplami sifir");
-    }
-    for (int i = 0; i < count; i++) {
-        probabilities[i] /= sum;
-    }
-}
-
 const float* CNN::forward(const float* input) {
     if (!input) {
         throw invalid_argument("CNN girdisi null");
@@ -276,30 +255,41 @@ const float* CNN::forward(const float* input) {
         for (int i = 0; i < shared_fully_connected_count_; i++) {
             activation = fully_connected_layers_[i]->forward(activation);
         }
-        const float* digit_logits =
+        const float* digit_scores =
             fully_connected_layers_[shared_fully_connected_count_]->forward(activation);
-        memcpy(logits_, digit_logits, sizeof(float) * 10);
-        const float* letter_logits =
+        memcpy(probabilities_, digit_scores, sizeof(float) * 10);
+        const float* letter_scores =
             fully_connected_layers_[shared_fully_connected_count_ + 1]->forward(activation);
-        memcpy(logits_ + 10, letter_logits, sizeof(float) * 26);
-        stable_softmax(logits_, 10, probabilities_);
-        stable_softmax(logits_ + 10, 26, probabilities_ + 10);
+        memcpy(probabilities_ + 10, letter_scores, sizeof(float) * 26);
         return probabilities_;
     }
     for (int i = 0; i < fully_connected_count_; i++) {
         activation = fully_connected_layers_[i]->forward(activation);
     }
-    memcpy(logits_, activation, sizeof(float) * architecture_.output_classes);
-    stable_softmax(logits_, architecture_.output_classes, probabilities_);
+    memcpy(probabilities_, activation, sizeof(float) * architecture_.output_classes);
     return probabilities_;
 }
 
-float CNN::backward(int target_class) {
+// Ders notu: E = 0.5 * sum((o - d)^2), yalniz ilgili cikis basligi.
+float CNN::loss_for_target(int target_class) const {
     if (target_class < 0 || target_class >= architecture_.output_classes) {
         throw out_of_range("Hedef sinif model araligi disinda");
     }
-    const float target_probability = max(probabilities_[target_class], 1.0e-12F);
-    const float loss = -log(target_probability);
+    const int begin = architecture_.separate_output_heads && target_class >= 10 ? 10 : 0;
+    const int end = architecture_.separate_output_heads
+        ? (target_class >= 10 ? 36 : 10) : architecture_.output_classes;
+    float loss = 0.0F;
+    for (int i = begin; i < end; i++) {
+        const float desired = i == target_class ? 1.0F : 0.0F;
+        const float error = probabilities_[i] - desired;
+        loss += 0.5F * error * error;
+    }
+    return loss;
+}
+
+float CNN::backward(int target_class) {
+    const float loss = loss_for_target(target_class);
+    // dE/do = o - d. FC backward sigmoid turevini bir kez uygular.
     if (architecture_.separate_output_heads) {
         const bool digit = target_class < 10;
         const int offset = digit ? 0 : 10;
@@ -454,7 +444,7 @@ void CNN::save(const string& path, const string* class_names,
     if (!stream) {
         throw runtime_error("Model dosyasi olusturulamadi: " + path);
     }
-    stream.write(kModelMagicV2, sizeof(kModelMagicV2));
+    stream.write(kModelMagicV3, sizeof(kModelMagicV3));
     const int values[] = {
         architecture_.input_channels, architecture_.input_height, architecture_.input_width,
         architecture_.conv1_filters, architecture_.conv2_filters, architecture_.conv3_filters,
@@ -495,7 +485,10 @@ CNN* CNN::load(const string& path, string*& class_names,
     stream.read(magic, sizeof(magic));
     const bool version1 = memcmp(magic, kModelMagicV1, sizeof(magic)) == 0;
     const bool version2 = memcmp(magic, kModelMagicV2, sizeof(magic)) == 0;
-    if (!version1 && !version2) {
+    if (version1 || version2) {
+        throw runtime_error("Eski Softmax modeli; Sigmoid modeli yeniden egitilmelidir");
+    }
+    if (memcmp(magic, kModelMagicV3, sizeof(magic)) != 0) {
         throw runtime_error("Taninmayan model dosyasi");
     }
     Architecture architecture;
@@ -510,7 +503,7 @@ CNN* CNN::load(const string& path, string*& class_names,
     for (int i = 0; i < 15; i++) {
         *fields[i] = read_int(stream);
     }
-    architecture.separate_output_heads = version2 ? read_int(stream) != 0 : false;
+    architecture.separate_output_heads = read_int(stream) != 0;
     preprocessing = read_string(stream);
     class_name_count = read_int(stream);
     if (class_name_count != architecture.output_classes) {

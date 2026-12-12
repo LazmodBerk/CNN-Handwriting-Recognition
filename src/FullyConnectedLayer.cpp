@@ -12,8 +12,8 @@ namespace handwriting {
 using namespace std;
 
 FullyConnectedLayer::FullyConnectedLayer(int input_size, int output_size,
-                                         bool use_relu, mt19937& generator)
-    : input_size_(input_size), output_size_(output_size), use_relu_(use_relu),
+                                         bool use_sigmoid, mt19937& generator)
+    : input_size_(input_size), output_size_(output_size), use_sigmoid_(use_sigmoid),
       weights_(nullptr), biases_(nullptr), weight_gradients_(nullptr),
       bias_gradients_(nullptr), input_cache_(nullptr), output_(nullptr),
       input_gradient_(nullptr) {
@@ -28,7 +28,9 @@ FullyConnectedLayer::FullyConnectedLayer(int input_size, int output_size,
     output_ = new float[output_size_];
     input_gradient_ = new float[input_size_];
 
-    const float standard_deviation = sqrt(2.0F / (input_size_));
+    const float standard_deviation = use_sigmoid_
+        ? sqrt(2.0F / (float(input_size_) + output_size_))
+        : sqrt(2.0F / input_size_);
     normal_distribution<float> distribution(0.0F, standard_deviation);
     for (int i = 0; i < weight_count(); i++) {
         weights_[i] = distribution(generator);
@@ -57,8 +59,14 @@ const float* FullyConnectedLayer::forward(const float* input) {
         for (int i = 0; i < input_size_; i++) {
             sum += weights_[row_offset + i] * input_cache_[i];
         }
-        if (use_relu_ && sum < 0.0F) {
-            sum = 0.0F;
+        if (use_sigmoid_) {
+            // Kararli sigmoid: buyuk negatif net degerinde exp tasmasini onle.
+            if (sum >= 0.0F) {
+                sum = 1.0F / (1.0F + exp(-sum));
+            } else {
+                const float e = exp(sum);
+                sum = e / (1.0F + e);
+            }
         }
         output_[output_neuron] = sum;
     }
@@ -72,8 +80,9 @@ float* FullyConnectedLayer::backward(const float* output_gradient) {
     fill(input_gradient_, input_gradient_ + input_size_, 0.0F);
     for (int output_neuron = 0; output_neuron < output_size_; output_neuron++) {
         float delta = output_gradient[output_neuron];
-        if (use_relu_ && output_[output_neuron] <= 0.0F) {
-            delta = 0.0F;
+        if (use_sigmoid_) {
+            const float o = output_[output_neuron];
+            delta *= o * (1.0F - o);
         }
         bias_gradients_[output_neuron] += delta;
         const size_t row_offset = static_cast<size_t>(output_neuron) * input_size_;
@@ -101,7 +110,7 @@ void FullyConnectedLayer::step(float learning_rate) {
 
 void FullyConnectedLayer::copy_parameters_from(const FullyConnectedLayer& other) {
     if (input_size_ != other.input_size_ || output_size_ != other.output_size_ ||
-        use_relu_ != other.use_relu_) {
+        use_sigmoid_ != other.use_sigmoid_) {
         throw invalid_argument("FC parametre boyutlari uyusmuyor");
     }
     copy(other.weights_, other.weights_ + weight_count(), weights_);

@@ -247,7 +247,7 @@ int main(int argc, char** argv) {
             return train_command("config/mnist_emnist_shared_heads.ini");
         }
         if (command == "test-all" && argc == 2) {
-            return test_command("handwriting_shared_heads.model",
+            return test_command("handwriting_shared_heads_sigmoid.model",
                                 "config/mnist_emnist_shared_heads.ini");
         }
         if (command == "features" && argc == 6) {

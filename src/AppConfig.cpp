@@ -82,8 +82,8 @@ AppConfig::AppConfig()
       validation_sources(nullptr), validation_source_count(0),
       test_sources(nullptr), test_source_count(0), validation_ratio(0.1F),
       test_ratio(0.1F),
-      model_path("handwriting_shared_heads.model"),
-      history_path("handwriting_shared_heads_history.csv") {}
+      model_path("handwriting_shared_heads_sigmoid.model"),
+      history_path("handwriting_shared_heads_sigmoid_history.csv") {}
 
 AppConfig::~AppConfig() {
     delete[] training_sources;

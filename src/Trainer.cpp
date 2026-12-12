@@ -164,10 +164,10 @@ Metrics* evaluate_parallel(CNN& model, const Dataset& dataset,
             WorkerStats& local = stats[worker_index];
             for (size_t sample = static_cast<size_t>(worker_index);
                  sample < dataset.size(); sample += static_cast<size_t>(pool.size())) {
-                const float* probabilities = worker.forward(dataset.image(sample));
+                worker.forward(dataset.image(sample));
                 const int truth = dataset.label(sample);
                 const int prediction = worker.predicted_class_for_target(truth);
-                local.loss += -log(max(probabilities[truth], 1.0e-12F));
+                local.loss += worker.loss_for_target(truth);
                 if (prediction == truth) {
                     ++local.correct;
                 }
