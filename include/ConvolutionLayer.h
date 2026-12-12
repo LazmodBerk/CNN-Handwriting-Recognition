@@ -65,6 +65,10 @@ private:
     float* input_gradient_;
 
     void release_runtime_buffers();
+    void forward_stride_one();
+    void forward_general();
+    void backward_stride_one(const float* output_gradient);
+    void backward_general(const float* output_gradient);
 };
 
 }  // namespace handwriting

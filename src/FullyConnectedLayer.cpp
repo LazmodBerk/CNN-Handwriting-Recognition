@@ -11,6 +11,19 @@ namespace handwriting {
 
 using namespace std;
 
+namespace {
+
+// f(net) = 1 / (1 + exp(-net)); negatif net icin tasmasiz esdeger ifade.
+float sigmoid(float net) {
+    if (net >= 0.0F) {
+        return 1.0F / (1.0F + exp(-net));
+    }
+    const float e = exp(net);
+    return e / (1.0F + e);
+}
+
+}  // namespace
+
 FullyConnectedLayer::FullyConnectedLayer(int input_size, int output_size,
                                          bool use_sigmoid, mt19937& generator)
     : input_size_(input_size), output_size_(output_size), use_sigmoid_(use_sigmoid),
@@ -54,21 +67,17 @@ const float* FullyConnectedLayer::forward(const float* input) {
     memcpy(input_cache_, input, sizeof(float) * input_size_);
     // Her cikis noronu icin bias ile basla, tum girdileri topla.
     for (int output_neuron = 0; output_neuron < output_size_; output_neuron++) {
-        float sum = biases_[output_neuron];
+        // net = b + sum(w_i * x_i)
+        float net = biases_[output_neuron];
         const size_t row_offset = size_t(output_neuron) * input_size_;
         for (int i = 0; i < input_size_; i++) {
-            sum += weights_[row_offset + i] * input_cache_[i];
+            net += weights_[row_offset + i] * input_cache_[i];
         }
         if (use_sigmoid_) {
-            // Kararli sigmoid: buyuk negatif net degerinde exp tasmasini onle.
-            if (sum >= 0.0F) {
-                sum = 1.0F / (1.0F + exp(-sum));
-            } else {
-                const float e = exp(sum);
-                sum = e / (1.0F + e);
-            }
+            output_[output_neuron] = sigmoid(net);
+        } else {
+            output_[output_neuron] = net;
         }
-        output_[output_neuron] = sum;
     }
     return output_;
 }
@@ -79,6 +88,7 @@ float* FullyConnectedLayer::backward(const float* output_gradient) {
     }
     fill(input_gradient_, input_gradient_ + input_size_, 0.0F);
     for (int output_neuron = 0; output_neuron < output_size_; output_neuron++) {
+        // dE/dnet = dE/do * o * (1-o)
         float delta = output_gradient[output_neuron];
         if (use_sigmoid_) {
             const float o = output_[output_neuron];

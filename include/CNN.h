@@ -72,6 +72,8 @@ private:
     float* probabilities_;
     int shared_fully_connected_count_;
 
+    void target_range(int target_class, int& begin, int& end) const;
+    int target_head_index(int target_class) const;
     void backward_feature_layers(float* gradient);
     void validate_architecture() const;
 };

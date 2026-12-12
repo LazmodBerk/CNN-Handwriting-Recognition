@@ -198,6 +198,38 @@ Metrics* evaluate_parallel(CNN& model, const Dataset& dataset,
     }
 }
 
+// Arayuz bildirimi egitim algoritmasindan ayridir; frekans degismez.
+void report_sample_progress(int epoch, int epochs, size_t processed,
+                            size_t total, double total_loss, size_t correct,
+                            TrainingProgressCallback callback, void* context) {
+    const size_t progress_interval = max(size_t(1), total / 1000);
+    if (callback && (processed % progress_interval == 0 || processed == total)) {
+        TrainingProgress progress{};
+        progress.epoch = epoch + 1;
+        progress.total_epochs = epochs;
+        progress.processed_samples = processed;
+        progress.total_samples = total;
+        progress.running_loss = static_cast<float>(total_loss / processed);
+        progress.running_accuracy = 100.0F * correct / processed;
+        callback(progress, context);
+    }
+}
+
+// Tek ornekte SGD: ileri yayilim, hata/geri yayilim, agirlik guncelleme.
+float train_sample(CNN& model, const Dataset& training, size_t sample,
+                   float learning_rate, size_t& correct) {
+    model.zero_grad();
+    model.forward(training.image(sample));
+    const int truth = training.label(sample);
+    const int prediction = model.predicted_class_for_target(truth);
+    if (prediction == truth) {
+        ++correct;
+    }
+    const float loss = model.backward(truth);
+    model.step(learning_rate, truth);
+    return loss;
+}
+
 }  // namespace
 
 TrainingOptions::TrainingOptions()
@@ -260,32 +292,12 @@ EpochReport* Trainer::train(CNN& model, Dataset& training,
                 if (cancel_requested && cancel_requested->load()) {
                     throw runtime_error("Egitim kullanici tarafindan durduruldu");
                 }
-                model.zero_grad();
-                model.forward(training.image(sample));
-                const int truth = training.label(sample);
-                const int prediction = model.predicted_class_for_target(truth);
-                if (prediction == truth) {
-                    ++correct;
-                }
-                total_loss += model.backward(truth);
-                model.step(options.learning_rate, truth);
+                total_loss += train_sample(model, training, sample,
+                                           options.learning_rate, correct);
 
-                const size_t processed = sample + 1;
-                // Limit UI notifications without changing the update frequency.
-                const size_t progress_interval = max(size_t(1), training.size() / 1000);
-                if (progress_callback &&
-                    (processed % progress_interval == 0 || processed == training.size())) {
-                    TrainingProgress progress{};
-                    progress.epoch = epoch + 1;
-                    progress.total_epochs = options.epochs;
-                    progress.processed_samples = processed;
-                    progress.total_samples = training.size();
-                    progress.running_loss = static_cast<float>(
-                        total_loss / (processed));
-                    progress.running_accuracy = 100.0F * (correct) /
-                                                (processed);
-                    progress_callback(progress, progress_context);
-                }
+                report_sample_progress(epoch, options.epochs, sample + 1,
+                                       training.size(), total_loss, correct,
+                                       progress_callback, progress_context);
             }
 
             EpochReport& report = reports[epoch];

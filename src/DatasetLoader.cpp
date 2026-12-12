@@ -37,6 +37,25 @@ string trim(const string& text) {
     return text.substr(first, last - first);
 }
 
+// Ham piksel dizisini [0,1]'e cevir; EMNIST icin ayni transpose islemi.
+void normalize_image(const unsigned char* raw, float* normalized,
+                     uint32_t rows, uint32_t cols, Orientation orientation) {
+    if (orientation == Orientation::None) {
+        for (size_t p = 0; p < rows * cols; p++) {
+            normalized[p] = raw[p] / 255.0F;
+        }
+    } else {
+        // EMNIST IDX goruntuleri sutun/satir sirasi ters yazilmistir.
+        // Dik karakteri elde etmek icin gereken islem yalnizca transpozdur.
+        for (int y = 0; y < static_cast<int>(rows); y++) {
+            for (int x = 0; x < static_cast<int>(cols); x++) {
+                const int source_index = x * static_cast<int>(cols) + y;
+                normalized[y * static_cast<int>(cols) + x] = raw[source_index] / 255.0F;
+            }
+        }
+    }
+}
+
 }  // namespace
 
 Dataset::Dataset(int rows, int cols, int classes)
@@ -182,20 +201,7 @@ Dataset* load_idx_dataset(const DatasetSource& source, int total_classes) {
             if (mapped_label < 0 || mapped_label >= total_classes) {
                 throw runtime_error("IDX etiketi model sinif eslemesinin disinda");
             }
-            if (source.orientation == Orientation::None) {
-                for (size_t p = 0; p < rows * cols; p++) {
-                    normalized[p] = raw[p] / 255.0F;
-                }
-            } else {
-                // EMNIST IDX goruntuleri sutun/satir sirasi ters yazilmistir.
-                // Dik karakteri elde etmek icin gereken islem yalnizca transpozdur.
-                for (int y = 0; y < static_cast<int>(rows); y++) {
-                    for (int x = 0; x < static_cast<int>(cols); x++) {
-                        const int source_index = x * static_cast<int>(cols) + y;
-                        normalized[y * static_cast<int>(cols) + x] = raw[source_index] / 255.0F;
-                    }
-                }
-            }
+            normalize_image(raw, normalized, rows, cols, source.orientation);
             dataset->append(normalized, mapped_label);
         }
     } catch (...) {

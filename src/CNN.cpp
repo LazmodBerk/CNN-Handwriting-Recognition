@@ -270,14 +270,35 @@ const float* CNN::forward(const float* input) {
     return probabilities_;
 }
 
-// Ders notu: E = 0.5 * sum((o - d)^2), yalniz ilgili cikis basligi.
-float CNN::loss_for_target(int target_class) const {
+// Rakamlar [0,10), harfler [10,36). Tek baslikta tum siniflar kullanilir.
+void CNN::target_range(int target_class, int& begin, int& end) const {
     if (target_class < 0 || target_class >= architecture_.output_classes) {
         throw out_of_range("Hedef sinif model araligi disinda");
     }
-    const int begin = architecture_.separate_output_heads && target_class >= 10 ? 10 : 0;
-    const int end = architecture_.separate_output_heads
-        ? (target_class >= 10 ? 36 : 10) : architecture_.output_classes;
+    begin = 0;
+    end = architecture_.output_classes;
+    if (architecture_.separate_output_heads) {
+        if (target_class < 10) {
+            end = 10;
+        } else {
+            begin = 10;
+            end = 36;
+        }
+    }
+}
+
+// Ortak FC katmanlarindan sonra gelen aktif cikis katmani.
+int CNN::target_head_index(int target_class) const {
+    if (architecture_.separate_output_heads && target_class >= 10) {
+        return shared_fully_connected_count_ + 1;
+    }
+    return shared_fully_connected_count_;
+}
+
+// Ders notu: E = 0.5 * sum((o - d)^2), yalniz ilgili cikis basligi.
+float CNN::loss_for_target(int target_class) const {
+    int begin, end;
+    target_range(target_class, begin, end);
     float loss = 0.0F;
     for (int i = begin; i < end; i++) {
         const float desired = i == target_class ? 1.0F : 0.0F;
@@ -289,31 +310,23 @@ float CNN::loss_for_target(int target_class) const {
 
 float CNN::backward(int target_class) {
     const float loss = loss_for_target(target_class);
-    // dE/do = o - d. FC backward sigmoid turevini bir kez uygular.
-    if (architecture_.separate_output_heads) {
-        const bool digit = target_class < 10;
-        const int offset = digit ? 0 : 10;
-        const int count = digit ? 10 : 26;
-        const int local_target = target_class - offset;
-        float* output_gradient = new float[count];
-        memcpy(output_gradient, probabilities_ + offset, sizeof(float) * count);
-        output_gradient[local_target] -= 1.0F;
-        const int head_index = shared_fully_connected_count_ + (digit ? 0 : 1);
-        float* gradient = fully_connected_layers_[head_index]->backward(output_gradient);
-        delete[] output_gradient;
-        for (int i = shared_fully_connected_count_ - 1; i >= 0; --i) {
-            gradient = fully_connected_layers_[i]->backward(gradient);
-        }
-        backward_feature_layers(gradient);
-        return loss;
-    }
-    float* output_gradient = new float[architecture_.output_classes];
-    memcpy(output_gradient, probabilities_, sizeof(float) * architecture_.output_classes);
-    output_gradient[target_class] -= 1.0F;
+    int begin, end;
+    target_range(target_class, begin, end);
+    const int count = end - begin;
+    const int local_target = target_class - begin;
 
-    float* gradient = fully_connected_layers_[fully_connected_count_ - 1]->backward(output_gradient);
+    // dE/do = o - d. Hedef sinifin d degeri 1, digerleri 0.
+    float* output_gradient = new float[count];
+    memcpy(output_gradient, probabilities_ + begin, sizeof(float) * count);
+    output_gradient[local_target] -= 1.0F;
+
+    // FC backward sigmoid turevini bir kez uygular.
+    const int head_index = target_head_index(target_class);
+    float* gradient = fully_connected_layers_[head_index]->backward(output_gradient);
     delete[] output_gradient;
-    for (int i = fully_connected_count_ - 2; i >= 0; --i) {
+
+    // Aktif basliktan ortak FC'lere, sonra ozellik katmanlarina don.
+    for (int i = shared_fully_connected_count_ - 1; i >= 0; --i) {
         gradient = fully_connected_layers_[i]->backward(gradient);
     }
     backward_feature_layers(gradient);
@@ -348,17 +361,12 @@ void CNN::step(float learning_rate, int target_class) {
     for (int i = 0; i < 3; i++) {
         convolutions_[i]->step(learning_rate);
     }
-    if (architecture_.separate_output_heads) {
-        for (int i = 0; i < shared_fully_connected_count_; i++) {
-            fully_connected_layers_[i]->step(learning_rate);
-        }
-        const int head_index = shared_fully_connected_count_ + (target_class < 10 ? 0 : 1);
-        fully_connected_layers_[head_index]->step(learning_rate);
-    } else {
-        for (int i = 0; i < fully_connected_count_; i++) {
-            fully_connected_layers_[i]->step(learning_rate);
-        }
+    // Ortak FC'ler ve yalnizca hedefin ait oldugu cikis basligi guncellenir.
+    for (int i = 0; i < shared_fully_connected_count_; i++) {
+        fully_connected_layers_[i]->step(learning_rate);
     }
+    const int head_index = target_head_index(target_class);
+    fully_connected_layers_[head_index]->step(learning_rate);
 }
 
 void CNN::copy_parameters_from(const CNN& other) {
@@ -376,12 +384,8 @@ void CNN::copy_parameters_from(const CNN& other) {
 }
 
 int CNN::predicted_class_for_target(int target_class) const {
-    if (target_class < 0 || target_class >= architecture_.output_classes) {
-        throw out_of_range("Hedef sinif model araligi disinda");
-    }
-    const int begin = architecture_.separate_output_heads && target_class >= 10 ? 10 : 0;
-    const int end = architecture_.separate_output_heads
-        ? (target_class >= 10 ? 36 : 10) : architecture_.output_classes;
+    int begin, end;
+    target_range(target_class, begin, end);
     int prediction = begin;
     for (int c = begin + 1; c < end; c++) {
         if (probabilities_[c] > probabilities_[prediction]) {
