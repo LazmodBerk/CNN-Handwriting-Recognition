@@ -175,3 +175,7 @@ reddeder. Quick ve tam egitim yeni `_sigmoid` dosyalarina kaydedilir. Eski
 model/CSV korunur. Yeni skorlar olasilik degildir; yeni dogruluk ve kayip
 ancak yeniden egitimle olculebilir. CUDA kaynaklari mevcut degildir ve
 Sigmoid egitimine uyarlanmis bir CUDA backend'i bu surumde yoktur.
+
+Top-3 arayuz yuzdeleri yalnizca gosterilen uc sigmoid skorunun kendi
+aralarindaki normalize edilmis paylaridir (toplam %100). Bunlar kalibre
+sinif olasiliklari degildir; model, egitim ve test hesaplari degismez.

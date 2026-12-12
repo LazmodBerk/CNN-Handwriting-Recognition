@@ -723,14 +723,44 @@ struct MacTrainingContext {
             return name;
         };
 
-        NSMutableString* result = [NSMutableString string];
-        for (int slot = 0; slot < 3; slot++) {
-            if (top[slot] < 0) {
-                break;
+        // Yalnizca gosterilen Top-3 sigmoid skorlarini normalize et.
+        // Iki ondalikta toplamin tam %100 olmasi icin en buyuk kalan yontemi.
+        double total = 0.0;
+        int count = 0;
+        for (int slot = 0; slot < 3 && top[slot] >= 0; slot++) {
+            total += probabilities[top[slot]];
+            count++;
+        }
+        int units[3] = {};
+        double remainder[3] = {};
+        if (total > 0.0 && isfinite(total)) {
+            int assigned = 0;
+            for (int slot = 0; slot < count; slot++) {
+                const double exact = 10000.0 * probabilities[top[slot]] / total;
+                units[slot] = static_cast<int>(floor(exact));
+                remainder[slot] = exact - units[slot];
+                assigned += units[slot];
             }
+            for (int left = 10000 - assigned; left > 0; left--) {
+                int best = 0;
+                for (int slot = 1; slot < count; slot++) {
+                    if (remainder[slot] > remainder[best]) best = slot;
+                }
+                units[best]++;
+                remainder[best] = -1.0;
+            }
+        }
+
+        NSMutableString* result = [NSMutableString string];
+        for (int slot = 0; slot < count; slot++) {
             string name = className(top[slot]);
-            [result appendFormat:@"%d. %s (skor: %.2f%%)\n",
-                slot + 1, name.c_str(), probabilities[top[slot]] * 100.0F];
+            if (total > 0.0 && isfinite(total)) {
+                [result appendFormat:@"%d. %s (Top-3 payı: %.2f%%)\n",
+                    slot + 1, name.c_str(), units[slot] / 100.0];
+            } else {
+                [result appendFormat:@"%d. %s (normalize edilemedi)\n",
+                    slot + 1, name.c_str()];
+            }
         }
         // Son \n'i kaldır
         if (result.length > 0) {
