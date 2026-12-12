@@ -729,8 +729,8 @@ struct MacTrainingContext {
                 break;
             }
             string name = className(top[slot]);
-            [result appendFormat:@"%d. %s (skor: %.4f)\n",
-                slot + 1, name.c_str(), probabilities[top[slot]]];
+            [result appendFormat:@"%d. %s (skor: %.2f%%)\n",
+                slot + 1, name.c_str(), probabilities[top[slot]] * 100.0F];
         }
         // Son \n'i kaldır
         if (result.length > 0) {
