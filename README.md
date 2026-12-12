@@ -176,6 +176,8 @@ model/CSV korunur. Yeni skorlar olasilik degildir; yeni dogruluk ve kayip
 ancak yeniden egitimle olculebilir. CUDA kaynaklari mevcut degildir ve
 Sigmoid egitimine uyarlanmis bir CUDA backend'i bu surumde yoktur.
 
-Top-3 arayuz yuzdeleri yalnizca gosterilen uc sigmoid skorunun kendi
-aralarindaki normalize edilmis paylaridir (toplam %100). Bunlar kalibre
-sinif olasiliklari degildir; model, egitim ve test hesaplari degismez.
+Arayuz yuzdeleri secili basliktaki tum sigmoid skorlarinin (10 rakam veya
+26 harf) toplamina bolunerek hesaplanir. Tum basligin normalize edilmis
+paylari yuvarlama oncesinde %100 eder; gosterilen Top-3 toplami %100 olmak
+zorunda degildir. Softmax uygulanmaz. Bunlar kalibre sinif olasiliklari
+degildir; model, egitim ve test hesaplari degismez.

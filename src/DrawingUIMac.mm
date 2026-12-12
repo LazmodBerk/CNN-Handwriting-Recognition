@@ -723,40 +723,20 @@ struct MacTrainingContext {
             return name;
         };
 
-        // Yalnizca gosterilen Top-3 sigmoid skorlarini normalize et.
-        // Iki ondalikta toplamin tam %100 olmasi icin en buyuk kalan yontemi.
+        // Secili basliktaki TUM sigmoid skorlarini normalize et.
+        // Softmax degildir: exp kullanilmaz, egitim ciktilari degismez.
         double total = 0.0;
-        int count = 0;
-        for (int slot = 0; slot < 3 && top[slot] >= 0; slot++) {
-            total += probabilities[top[slot]];
-            count++;
-        }
-        int units[3] = {};
-        double remainder[3] = {};
-        if (total > 0.0 && isfinite(total)) {
-            int assigned = 0;
-            for (int slot = 0; slot < count; slot++) {
-                const double exact = 10000.0 * probabilities[top[slot]] / total;
-                units[slot] = static_cast<int>(floor(exact));
-                remainder[slot] = exact - units[slot];
-                assigned += units[slot];
-            }
-            for (int left = 10000 - assigned; left > 0; left--) {
-                int best = 0;
-                for (int slot = 1; slot < count; slot++) {
-                    if (remainder[slot] > remainder[best]) best = slot;
-                }
-                units[best]++;
-                remainder[best] = -1.0;
-            }
+        for (int i = begin; i < end; i++) {
+            total += probabilities[i];
         }
 
         NSMutableString* result = [NSMutableString string];
-        for (int slot = 0; slot < count; slot++) {
+        for (int slot = 0; slot < 3 && top[slot] >= 0; slot++) {
             string name = className(top[slot]);
             if (total > 0.0 && isfinite(total)) {
-                [result appendFormat:@"%d. %s (Top-3 payı: %.2f%%)\n",
-                    slot + 1, name.c_str(), units[slot] / 100.0];
+                const double percentage = 100.0 * probabilities[top[slot]] / total;
+                [result appendFormat:@"%d. %s (%.2f%%)\n",
+                    slot + 1, name.c_str(), percentage];
             } else {
                 [result appendFormat:@"%d. %s (normalize edilemedi)\n",
                     slot + 1, name.c_str()];
