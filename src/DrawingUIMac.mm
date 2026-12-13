@@ -468,6 +468,8 @@ struct MacTrainingContext {
 };
 
 @interface MacController : NSObject <NSApplicationDelegate>
+// "gui <model>" ile verilen model; bos ise varsayilan model kullanilir.
+@property(nonatomic, copy) NSString* initialModelPath;
 - (void)receiveEpoch:(const handwriting::EpochReport&)report total:(int)total;
 - (void)loadHistoryForModelPath:(NSString*)modelPath;
 @end
@@ -591,7 +593,11 @@ struct MacTrainingContext {
 
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    if (filesystem::exists(_modelField.stringValue.UTF8String)) {
+    // Komut satirinda model verildiyse, dosya bulunamasa da hatasi gosterilsin.
+    if (self.initialModelPath.length > 0) {
+        _modelField.stringValue = self.initialModelPath;
+        [self loadModelAction:nil];
+    } else if (filesystem::exists(_modelField.stringValue.UTF8String)) {
         [self loadModelAction:nil];
     }
 }
@@ -819,11 +825,12 @@ struct MacTrainingContext {
 
 namespace handwriting {
 
-int run_drawing_ui(const string&) {
+int run_drawing_ui(const string& initial_model_path) {
     @autoreleasepool {
         NSApplication* app = [NSApplication sharedApplication];
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         MacController* controller = [[MacController alloc] init];
+        controller.initialModelPath = ns_string(initial_model_path);
         app.delegate = controller;
         [app run];
     }
