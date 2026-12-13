@@ -36,6 +36,6 @@ __MACOSX/
 /output/
 /feature_maps/
 *.model
-!handwriting_shared_heads.model
+!handwriting_shared_heads_sigmoid.model
 *_history.csv
-!handwriting_shared_heads_history.csv
+!handwriting_shared_heads_sigmoid_history.csv
