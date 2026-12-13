@@ -17,8 +17,8 @@ index = (channel * height + row) * width + column
 ```
 
 Her `new[]` tahsisinin sahibi ilgili sinif olup destructor'da `delete[]` edilir.
-Yalnizca cok cekirdekli egitim zamanlayicisi, worker nesnelerini guvenli yonetmek
-icin standart kutuphane kapsayicilarini kullanir.
+Egitim tek CNN nesnesiyle ornek basina SGD uygular. Dogrulama ve test icin
+bagimsiz model kopyalari kullanilir.
 
 ## Mimari
 
@@ -28,14 +28,14 @@ icin standart kutuphane kapsayicilarini kullanir.
 - MaxPool(2x2)
 - Conv(64, 3x3, pad 1) + ReLU
 - Flatten: 3136
-- Ortak FC 128 + ReLU
-- Rakam basligi: ayri FC 10 + softmax
-- Harf basligi: ayri FC 26 + softmax
-- Kararli softmax + cross-entropy
+- Ortak FC 128 + sigmoid
+- Rakam basligi: ayri FC 10 + sigmoid
+- Harf basligi: ayri FC 26 + sigmoid
+- Yarim kare hata: E = 0.5 * sum((o - d)^2)
 
 Convolution ve ReLU ayri katman siniflaridir. Forward, backward, convolution
 kernel/bias gradyanlari, ReLU backward, max-pool backward ve
-mini-batch SGD tamamen C++ kodudur.
+ornek basina SGD tamamen C++ kodudur.
 
 ## Veri durumu
 
@@ -44,7 +44,7 @@ IDX dosyalari repository disinda tutulur. Indirme kaynaklari ve dosya yollari
 [`data/SOURCES.md`](data/SOURCES.md) dosyasindadir. Yeni ana yapilandirma
 `config/mnist_emnist_shared_heads.ini` dosyasidir. Conv1, Conv2, Conv3 ve ilk
 dense katman ortaktir; son kisimda rakamlar icin 10 cikisli, harfler icin 26
-cikisli iki ayri dense/softmax basligi bulunur.
+cikisli iki ayri dense/sigmoid basligi bulunur.
 EMNIST goruntulerine gerekli transpoz yonelim duzeltmesi yukleme sirasinda uygulanir.
 Eski yonelim koduyla egitilmis modeller icin cizim arayuzu rakam ve harf
 olasiklarini iki uygun yonelimden otomatik birlestirir; yeni modeller duzeltilmis
@@ -53,8 +53,10 @@ dik harflerle egitilir.
 Her iki veri setinin train ve resmi test dosyalari once birlestirilir, sabit seed
 ile karistirilir ve egitim/validation/test olarak %80/%10/%10 ayrilir. Rakam ve
 harf ornekleri ortak feature extractor'u egitir; yalnizca ornegin ait oldugu
-cikis basligina loss ve gradient uygulanir. Iki basligin softmax olasiliklari
-birbirinden bagimsiz normalize edilir.
+cikis basligina loss ve gradient uygulanir. Sigmoid skorlari bagimsizdir; toplamlari 1 olmak zorunda degildir.
+Loss yalnizca gercek etikete ait baslikta hesaplanir. Her FC backward,
+gelen turevi o*(1-o) ile carpar; CNN ilk turev olarak o-d verir.
+FC agirliklari Xavier normal ile, convolution agirliklari He ile baslatilir.
 
 IDX kaynaklari config dosyasina birden fazla `train_source` satiri olarak
 eklenebilir. EMNIST icin label base ve yonelim duzeltmesi desteklenir.
@@ -109,7 +111,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_cuda.ps1 -Run
 
 Arayuzde `GPU ile egit` secili oldugunda ortak convolution govdesi ve ayri 10/26
 cikis basliklari CUDA'da egitilir. Egitim sonunda modelle birlikte
-`handwriting_shared_heads_history.csv` yazilir. Ayrintili aktarim adimlari
+`handwriting_shared_heads_sigmoid_history.csv` yazilir. Ayrintili aktarim adimlari
 `WINDOWS_CUDA.md` dosyasindadir.
 
 ## Config ve model secimi
@@ -136,7 +138,7 @@ klasorunu acin ve `mnist_emnist_shared_heads.ini` dosyasini secin.
 Model yolu da otomatik olarak proje kokundeki su dosyayi gosterir:
 
 ```text
-handwriting_shared_heads.model
+handwriting_shared_heads_sigmoid.model
 ```
 
 Bu dosya ilk acilista henuz mevcut olmayabilir; bu normaldir. `Egitimi Baslat`
@@ -144,7 +146,7 @@ ile egitim tamamlandiginda model bu yola kaydedilir ve otomatik yuklenir. Daha
 sonraki acilislarda kayitli model otomatik bulunur. Elle yuklemek gerekirse model
 alanina bu yolu yazip `Yukle` dugmesine basin.
 
-Modelin yaninda `handwriting_shared_heads_history.csv` varsa Mac arayuzu dosyayi
+Modelin yaninda `handwriting_shared_heads_sigmoid_history.csv` varsa Mac arayuzu dosyayi
 otomatik yukler ve Windows'taki epoch loss grafigini yeniden olusturur.
 
 Model tek egitim islemiyle ortak convolution govdesini ve iki cikis basligini
@@ -159,10 +161,23 @@ Yerel `darknet-master` kopyasindaki `convolutional_layer.c`,
 dosyalarinin forward/backward, duz bellek ve pooling-index yaklasimlari
 incelendi. Darknet kaynak dosyalari projeye baglanmadi veya kopyalanmadi.
 Yerel kopyadaki lisans Darknet'i public domain olarak tanimliyor.
-# CPU eğitim hızlandırması
+## CPU egitimi ve degerlendirme
 
-Eğitim motoru batch içindeki örnekleri bağımsız model kopyalarıyla CPU çekirdeklerine
-dağıtır ve gradientleri batch sonunda güvenli biçimde birleştirir. CNN katmanları ve
-rakam/harf çıkış başlıkları değişmez. `cpu_threads=0` otomatik çekirdek seçimi yapar;
-Bu arşivdeki iki config dosyasında `cpu_threads=6` ayarlıdır; `0` otomatik seçimdir.
+Her egitim ornegi icin gradyanlar sifirlanir; forward, backward ve SGD adimi
+sirayla uygulanir. Agirliklar her ornekten sonra guncellenir. Rakam/harf
+basliklarindan yalnizca gercek etikete ait baslik ve ortak katmanlar guncellenir.
+`cpu_threads` dogrulamadaki paralel degerlendirmeyi ayarlar; `0` otomatik secimdir.
+Test islemi otomatik thread sayisini kullanir.
 
+Depodaki eski `handwriting_shared_heads.model` ve `_history.csv` Softmax
+surumune aittir; yeni model HWCNN03 basligi kullanir ve HWCNN01/02 dosyalarini
+reddeder. Quick ve tam egitim yeni `_sigmoid` dosyalarina kaydedilir. Eski
+model/CSV korunur. Yeni skorlar olasilik degildir; yeni dogruluk ve kayip
+ancak yeniden egitimle olculebilir. CUDA kaynaklari mevcut degildir ve
+Sigmoid egitimine uyarlanmis bir CUDA backend'i bu surumde yoktur.
+
+Arayuz yuzdeleri secili basliktaki tum sigmoid skorlarinin (10 rakam veya
+26 harf) toplamina bolunerek hesaplanir. Tum basligin normalize edilmis
+paylari yuvarlama oncesinde %100 eder; gosterilen Top-3 toplami %100 olmak
+zorunda degildir. Softmax uygulanmaz. Bunlar kalibre sinif olasiliklari
+degildir; model, egitim ve test hesaplari degismez.

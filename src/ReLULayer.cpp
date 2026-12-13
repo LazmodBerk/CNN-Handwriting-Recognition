@@ -4,6 +4,8 @@
 
 namespace handwriting {
 
+using namespace std;
+
 ReLULayer::ReLULayer()
     : count_(0), output_(nullptr), input_gradient_(nullptr) {}
 
@@ -13,7 +15,9 @@ ReLULayer::~ReLULayer() {
 }
 
 void ReLULayer::resize(int count) {
-    if (count == count_ && output_ && input_gradient_) return;
+    if (count == count_ && output_ && input_gradient_) {
+        return;
+    }
     float* next_output = new float[count];
     float* next_input_gradient = nullptr;
     try {
@@ -30,20 +34,30 @@ void ReLULayer::resize(int count) {
 }
 
 const float* ReLULayer::forward(const float* input, int count) {
-    if (!input || count <= 0) throw std::invalid_argument("ReLU girdisi gecersiz");
+    if (!input || count <= 0) {
+        throw invalid_argument("ReLU girdisi gecersiz");
+    }
     resize(count);
-    for (int i = 0; i < count_; ++i) {
-        output_[i] = input[i] > 0.0F ? input[i] : 0.0F;
+    for (int i = 0; i < count_; i++) {
+        if (input[i] > 0.0F) {
+            output_[i] = input[i];
+        } else {
+            output_[i] = 0.0F;
+        }
     }
     return output_;
 }
 
 float* ReLULayer::backward(const float* output_gradient) {
     if (!output_gradient || !output_) {
-        throw std::logic_error("ReLU backward icin once forward cagrilmali");
+        throw logic_error("ReLU backward icin once forward cagrilmali");
     }
-    for (int i = 0; i < count_; ++i) {
-        input_gradient_[i] = output_[i] > 0.0F ? output_gradient[i] : 0.0F;
+    for (int i = 0; i < count_; i++) {
+        if (output_[i] > 0.0F) {
+            input_gradient_[i] = output_gradient[i];
+        } else {
+            input_gradient_[i] = 0.0F;
+        }
     }
     return input_gradient_;
 }

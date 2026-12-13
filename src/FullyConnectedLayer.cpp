@@ -9,13 +9,30 @@
 
 namespace handwriting {
 
+using namespace std;
+
+namespace {
+
+// f(net) = 1 / (1 + exp(-net)); negatif net icin tasmasiz esdeger ifade.
+float sigmoid(float net) {
+    if (net >= 0.0F) {
+        return 1.0F / (1.0F + exp(-net));
+    }
+    const float e = exp(net);
+    return e / (1.0F + e);
+}
+
+}  // namespace
+
 FullyConnectedLayer::FullyConnectedLayer(int input_size, int output_size,
-                                         bool use_relu, std::mt19937& generator)
-    : input_size_(input_size), output_size_(output_size), use_relu_(use_relu),
+                                         bool use_sigmoid, mt19937& generator)
+    : input_size_(input_size), output_size_(output_size), use_sigmoid_(use_sigmoid),
       weights_(nullptr), biases_(nullptr), weight_gradients_(nullptr),
       bias_gradients_(nullptr), input_cache_(nullptr), output_(nullptr),
       input_gradient_(nullptr) {
-    if (input_size <= 0 || output_size <= 0) throw std::invalid_argument("FC boyutu gecersiz");
+    if (input_size <= 0 || output_size <= 0) {
+        throw invalid_argument("FC boyutu gecersiz");
+    }
     weights_ = new float[weight_count()];
     biases_ = new float[output_size_]();
     weight_gradients_ = new float[weight_count()]();
@@ -24,10 +41,13 @@ FullyConnectedLayer::FullyConnectedLayer(int input_size, int output_size,
     output_ = new float[output_size_];
     input_gradient_ = new float[input_size_];
 
-    const float standard_deviation = std::sqrt(2.0F / static_cast<float>(input_size_));
-    std::normal_distribution<float> distribution(0.0F, standard_deviation);
-    float* weight = weights_;
-    for (int i = 0; i < weight_count(); ++i, ++weight) *weight = distribution(generator);
+    const float standard_deviation = use_sigmoid_
+        ? sqrt(2.0F / (float(input_size_) + output_size_))
+        : sqrt(2.0F / input_size_);
+    normal_distribution<float> distribution(0.0F, standard_deviation);
+    for (int i = 0; i < weight_count(); i++) {
+        weights_[i] = distribution(generator);
+    }
 }
 
 FullyConnectedLayer::~FullyConnectedLayer() {
@@ -41,80 +61,83 @@ FullyConnectedLayer::~FullyConnectedLayer() {
 }
 
 const float* FullyConnectedLayer::forward(const float* input) {
-    if (!input) throw std::invalid_argument("FC girdisi null");
-    std::memcpy(input_cache_, input, sizeof(float) * input_size_);
-    const float* input_data = input_cache_;
-    const float* weight_data = weights_;
-    const float* bias_data = biases_;
-    float* output_data = output_;
-    for (int o = 0; o < output_size_; ++o) {
-        float sum = *(bias_data + o);
-        const float* row = weight_data + static_cast<std::size_t>(o) * input_size_;
-        const float* value = input_data;
-        for (int i = 0; i < input_size_; ++i, ++row, ++value) sum += *row * *value;
-        *(output_data + o) = use_relu_ && sum < 0.0F ? 0.0F : sum;
+    if (!input) {
+        throw invalid_argument("FC girdisi null");
+    }
+    memcpy(input_cache_, input, sizeof(float) * input_size_);
+    // Her cikis noronu icin bias ile basla, tum girdileri topla.
+    for (int output_neuron = 0; output_neuron < output_size_; output_neuron++) {
+        // net = b + sum(w_i * x_i)
+        float net = biases_[output_neuron];
+        const size_t row_offset = size_t(output_neuron) * input_size_;
+        for (int i = 0; i < input_size_; i++) {
+            net += weights_[row_offset + i] * input_cache_[i];
+        }
+        if (use_sigmoid_) {
+            output_[output_neuron] = sigmoid(net);
+        } else {
+            output_[output_neuron] = net;
+        }
     }
     return output_;
 }
 
 float* FullyConnectedLayer::backward(const float* output_gradient) {
-    if (!output_gradient) throw std::invalid_argument("FC gradient null");
-    std::fill(input_gradient_, input_gradient_ + input_size_, 0.0F);
-    for (int o = 0; o < output_size_; ++o) {
-        float delta = *(output_gradient + o);
-        if (use_relu_ && *(output_ + o) <= 0.0F) delta = 0.0F;
-        *(bias_gradients_ + o) += delta;
-        const std::size_t row_offset = static_cast<std::size_t>(o) * input_size_;
-        for (int i = 0; i < input_size_; ++i) {
-            *(weight_gradients_ + row_offset + i) += delta * *(input_cache_ + i);
-            *(input_gradient_ + i) += delta * *(weights_ + row_offset + i);
+    if (!output_gradient) {
+        throw invalid_argument("FC gradient null");
+    }
+    fill(input_gradient_, input_gradient_ + input_size_, 0.0F);
+    for (int output_neuron = 0; output_neuron < output_size_; output_neuron++) {
+        // dE/dnet = dE/do * o * (1-o)
+        float delta = output_gradient[output_neuron];
+        if (use_sigmoid_) {
+            const float o = output_[output_neuron];
+            delta *= o * (1.0F - o);
+        }
+        bias_gradients_[output_neuron] += delta;
+        const size_t row_offset = static_cast<size_t>(output_neuron) * input_size_;
+        for (int i = 0; i < input_size_; i++) {
+            weight_gradients_[row_offset + i] += delta * input_cache_[i];
+            input_gradient_[i] += delta * weights_[row_offset + i];
         }
     }
     return input_gradient_;
 }
 
 void FullyConnectedLayer::zero_grad() {
-    std::fill(weight_gradients_, weight_gradients_ + weight_count(), 0.0F);
-    std::fill(bias_gradients_, bias_gradients_ + output_size_, 0.0F);
+    fill(weight_gradients_, weight_gradients_ + weight_count(), 0.0F);
+    fill(bias_gradients_, bias_gradients_ + output_size_, 0.0F);
 }
 
-void FullyConnectedLayer::step(float learning_rate, int batch_size) {
-    if (batch_size <= 0) throw std::invalid_argument("Batch size sifirdan buyuk olmali");
-    const float scale = learning_rate / static_cast<float>(batch_size);
-    for (int i = 0; i < weight_count(); ++i) weights_[i] -= scale * weight_gradients_[i];
-    for (int i = 0; i < output_size_; ++i) biases_[i] -= scale * bias_gradients_[i];
+void FullyConnectedLayer::step(float learning_rate) {
+    for (int i = 0; i < weight_count(); i++) {
+        weights_[i] -= learning_rate * weight_gradients_[i];
+    }
+    for (int i = 0; i < output_size_; i++) {
+        biases_[i] -= learning_rate * bias_gradients_[i];
+    }
 }
 
 void FullyConnectedLayer::copy_parameters_from(const FullyConnectedLayer& other) {
     if (input_size_ != other.input_size_ || output_size_ != other.output_size_ ||
-        use_relu_ != other.use_relu_) {
-        throw std::invalid_argument("FC parametre boyutlari uyusmuyor");
+        use_sigmoid_ != other.use_sigmoid_) {
+        throw invalid_argument("FC parametre boyutlari uyusmuyor");
     }
-    std::copy(other.weights_, other.weights_ + weight_count(), weights_);
-    std::copy(other.biases_, other.biases_ + output_size_, biases_);
+    copy(other.weights_, other.weights_ + weight_count(), weights_);
+    copy(other.biases_, other.biases_ + output_size_, biases_);
 }
 
-void FullyConnectedLayer::add_gradients_from(const FullyConnectedLayer& other) {
-    if (input_size_ != other.input_size_ || output_size_ != other.output_size_) {
-        throw std::invalid_argument("FC gradient boyutlari uyusmuyor");
-    }
-    for (int i = 0; i < weight_count(); ++i) {
-        weight_gradients_[i] += other.weight_gradients_[i];
-    }
-    for (int i = 0; i < output_size_; ++i) {
-        bias_gradients_[i] += other.bias_gradients_[i];
-    }
-}
-
-void FullyConnectedLayer::write(std::ostream& stream) const {
+void FullyConnectedLayer::write(ostream& stream) const {
     stream.write(reinterpret_cast<const char*>(weights_), sizeof(float) * weight_count());
     stream.write(reinterpret_cast<const char*>(biases_), sizeof(float) * output_size_);
 }
 
-void FullyConnectedLayer::read(std::istream& stream) {
+void FullyConnectedLayer::read(istream& stream) {
     stream.read(reinterpret_cast<char*>(weights_), sizeof(float) * weight_count());
     stream.read(reinterpret_cast<char*>(biases_), sizeof(float) * output_size_);
-    if (!stream) throw std::runtime_error("FC parametreleri okunamadi");
+    if (!stream) {
+        throw runtime_error("FC parametreleri okunamadi");
+    }
 }
 
 }  // namespace handwriting

@@ -5,10 +5,14 @@
 
 namespace handwriting {
 
+using std::istream;
+using std::mt19937;
+using std::ostream;
+
 class FullyConnectedLayer {
 public:
-    FullyConnectedLayer(int input_size, int output_size, bool use_relu,
-                        std::mt19937& generator);
+    FullyConnectedLayer(int input_size, int output_size, bool use_sigmoid,
+                        mt19937& generator);
     ~FullyConnectedLayer();
 
     FullyConnectedLayer(const FullyConnectedLayer&) = delete;
@@ -17,13 +21,12 @@ public:
     const float* forward(const float* input);
     float* backward(const float* output_gradient);
     void zero_grad();
-    void step(float learning_rate, int batch_size);
+    void step(float learning_rate);
     void copy_parameters_from(const FullyConnectedLayer& other);
-    void add_gradients_from(const FullyConnectedLayer& other);
 
     int input_size() const { return input_size_; }
     int output_size() const { return output_size_; }
-    bool uses_relu() const { return use_relu_; }
+    bool uses_sigmoid() const { return use_sigmoid_; }
     int weight_count() const { return input_size_ * output_size_; }
 
     float* weights() { return weights_; }
@@ -32,13 +35,13 @@ public:
     const float* biases() const { return biases_; }
     const float* weight_gradients() const { return weight_gradients_; }
 
-    void write(std::ostream& stream) const;
-    void read(std::istream& stream);
+    void write(ostream& stream) const;
+    void read(istream& stream);
 
 private:
     int input_size_;
     int output_size_;
-    bool use_relu_;
+    bool use_sigmoid_;
     float* weights_;
     float* biases_;
     float* weight_gradients_;

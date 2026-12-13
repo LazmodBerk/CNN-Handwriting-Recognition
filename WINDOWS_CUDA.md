@@ -1,5 +1,7 @@
 # Windows CUDA egitimi
 
+> Tarihsel not: bu adimlar eski Softmax modeline aittir. Yeni Sigmoid + yarim kare hata surumu icin CUDA kaynaklari uyarlanmadan kullanilamaz.
+
 > Bu arsivde `src/CudaTrainer.cu` ve `src/DrawingUI.cpp` eksiktir.
 > Windows derlemesi icin once bu iki dosya geri eklenmelidir.
 

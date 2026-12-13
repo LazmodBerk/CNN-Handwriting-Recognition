@@ -11,6 +11,9 @@
 
 namespace handwriting {
 
+using std::string;
+using std::uint32_t;
+
 struct Prediction {
     int class_index;
     float probability;
@@ -26,7 +29,7 @@ struct Prediction {
 class CNN {
 public:
     explicit CNN(const Architecture& architecture = Architecture{},
-                 std::uint32_t seed = 1337U);
+                 uint32_t seed = 1337U);
     ~CNN();
 
     CNN(const CNN&) = delete;
@@ -34,13 +37,14 @@ public:
 
     const float* forward(const float* input);
     float backward(int target_class);
+    float loss_for_target(int target_class) const;
     void zero_grad();
-    void step(float learning_rate, int batch_size);
+    void step(float learning_rate, int target_class);
     void copy_parameters_from(const CNN& other);
-    void add_gradients_from(const CNN& other);
     Prediction* predict(const float* input);
 
     const Architecture& architecture() const { return architecture_; }
+    // Legacy API name: independent sigmoid scores, not normalized probabilities.
     const float* probabilities() const { return probabilities_; }
     int probability_count() const { return architecture_.output_classes; }
     bool has_separate_output_heads() const { return architecture_.separate_output_heads; }
@@ -51,10 +55,10 @@ public:
     FullyConnectedLayer* fully_connected(int index);
     int fully_connected_count() const { return fully_connected_count_; }
 
-    void save(const std::string& path, const std::string* class_names,
-              int class_name_count, const std::string& preprocessing) const;
-    static CNN* load(const std::string& path, std::string*& class_names,
-                     int& class_name_count, std::string& preprocessing);
+    void save(const string& path, const string* class_names,
+              int class_name_count, const string& preprocessing) const;
+    static CNN* load(const string& path, string*& class_names,
+                     int& class_name_count, string& preprocessing);
 
 private:
     Architecture architecture_;
@@ -65,14 +69,13 @@ private:
     int fully_connected_count_;
     TensorShape conv_shapes_[3];
     TensorShape pool_shapes_[2];
-    float* logits_;
     float* probabilities_;
     int shared_fully_connected_count_;
-    int digit_batch_samples_;
-    int letter_batch_samples_;
 
+    void target_range(int target_class, int& begin, int& end) const;
+    int target_head_index(int target_class) const;
+    void backward_feature_layers(float* gradient);
     void validate_architecture() const;
-    static void stable_softmax(const float* logits, int count, float* probabilities);
 };
 
 }  // namespace handwriting
