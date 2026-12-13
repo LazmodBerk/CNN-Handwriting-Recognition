@@ -179,7 +179,7 @@ Metrics* evaluate_parallel(CNN& model, const Dataset& dataset,
         Metrics* metrics = new Metrics(classes);
         double total_loss = 0.0;
         size_t correct = 0;
-        for (size_t worker_index = 0; worker_index < thread_count; worker_index++) {
+        for (int worker_index = 0; worker_index < thread_count; worker_index++) {
             const WorkerStats& local = stats[worker_index];
             total_loss += local.loss;
             correct += local.correct;
