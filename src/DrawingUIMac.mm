@@ -82,6 +82,95 @@ NSString* ns_string(const string& value) {
     return [NSString stringWithUTF8String:value.c_str()];
 }
 
+// Veriyi yukle ve %80/%10/%10 bol. Pointer'larin sahibi cagirandir.
+void prepare_data(const AppConfig& config, Dataset*& all, Dataset*& training,
+                  Dataset*& validation, Dataset*& test) {
+    all = load_sources(config.training_sources, config.training_source_count,
+                       config.architecture.output_classes);
+    split_dataset_three_way(*all, config.validation_ratio, config.test_ratio,
+                            config.training.shuffle_seed, training, validation, test);
+    delete all;
+    all = nullptr;
+}
+
+string describe_split(const AppConfig& config, const Dataset& training,
+                      const Dataset& validation, const Dataset& test) {
+    ostringstream split;
+    split << "Train=" << training.size() << " | Validation=" << validation.size()
+          << " | Test=" << test.size() << " | Eğitim: tek CNN | Validation CPU thread="
+          << (config.training.cpu_threads == 0
+                  ? static_cast<int>(thread::hardware_concurrency())
+                  : config.training.cpu_threads);
+    return split.str();
+}
+
+// Modeli ve egitim gecmisini kaydet, testi yap, sonuc metnini dondur.
+string save_and_test(const AppConfig& config, CNN& model, const string* names,
+                     const EpochReport* reports, int report_count, const Dataset& test) {
+    model.save(config.model_path, names, config.architecture.output_classes,
+        "28x28 grayscale [0,1]; CPU shared trunk multi-head; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
+    save_training_history(config.history_path, reports, report_count);
+    Metrics* metrics = Trainer::evaluate(model, test);
+    ostringstream result;
+    result << fixed << setprecision(6)
+           << "Test loss=" << metrics->loss << " | Test doğruluk="
+           << setprecision(2) << metrics->accuracy << '%';
+    delete metrics;
+    return result.str();
+}
+
+// [begin, end) araligindaki en yuksek 3 skorun indekslerini bul; bos yerler -1 kalir.
+void find_top_three(const float* probabilities, int begin, int end, int* top) {
+    const int range = end - begin;
+    for (int slot = 0; slot < 3 && slot < range; slot++) {
+        for (int i = begin; i < end; i++) {
+            bool already_used = false;
+            for (int s = 0; s < slot; s++) {
+                if (top[s] == i) {
+                    already_used = true;
+                    break;
+                }
+            }
+            if (already_used) {
+                continue;
+            }
+            if (top[slot] == -1 || probabilities[i] > probabilities[top[slot]]) {
+                top[slot] = i;
+            }
+        }
+    }
+}
+
+// Secili basliktaki TUM sigmoid skorlarini normalize edip ilk 3'u metne cevir.
+// Softmax degildir: exp kullanilmaz, egitim ciktilari degismez.
+NSString* format_predictions(const float* probabilities, int begin, int end,
+                             const int* top, const string* class_names, bool letters) {
+    double total = 0.0;
+    for (int i = begin; i < end; i++) {
+        total += probabilities[i];
+    }
+
+    NSMutableString* result = [NSMutableString string];
+    for (int slot = 0; slot < 3 && top[slot] >= 0; slot++) {
+        string name = class_names[top[slot]];
+        if (letters && name.size() == 1) {
+            name += '/';
+            name += static_cast<char>(tolower(name[0]));
+        }
+        if (total > 0.0 && isfinite(total)) {
+            const double percentage = 100.0 * probabilities[top[slot]] / total;
+            [result appendFormat:@"%d. %s (%.2f%%)\n", slot + 1, name.c_str(), percentage];
+        } else {
+            [result appendFormat:@"%d. %s (normalize edilemedi)\n", slot + 1, name.c_str()];
+        }
+    }
+    // Son \n'i kaldır
+    if (result.length > 0) {
+        [result deleteCharactersInRange:NSMakeRange(result.length - 1, 1)];
+    }
+    return result;
+}
+
 }  // namespace
 }  // namespace handwriting
 
@@ -91,8 +180,9 @@ using handwriting::kCanvasPixels;
 
 @interface LossGraphView : NSView
 @property(nonatomic, strong) NSMutableArray<NSNumber*>* trainingLosses;
+@property(nonatomic, strong) NSMutableArray<NSNumber*>* validationLosses;
 - (void)resetGraph;
-- (void)addTrainingLoss:(float)loss;
+- (void)addTrainingLoss:(float)trainingLoss validationLoss:(float)validationLoss;
 @end
 
 @implementation LossGraphView
@@ -100,6 +190,7 @@ using handwriting::kCanvasPixels;
     self = [super initWithFrame:frame];
     if (self) {
         _trainingLosses = [NSMutableArray array];
+        _validationLosses = [NSMutableArray array];
         self.wantsLayer = YES;
         self.layer.backgroundColor = NSColor.whiteColor.CGColor;
         self.layer.borderColor = NSColor.lightGrayColor.CGColor;
@@ -109,10 +200,12 @@ using handwriting::kCanvasPixels;
 }
 - (void)resetGraph {
     [self.trainingLosses removeAllObjects];
+    [self.validationLosses removeAllObjects];
     [self setNeedsDisplayInRect:self.bounds];
 }
-- (void)addTrainingLoss:(float)loss {
-    [self.trainingLosses addObject:@(loss)];
+- (void)addTrainingLoss:(float)trainingLoss validationLoss:(float)validationLoss {
+    [self.trainingLosses addObject:@(trainingLoss)];
+    [self.validationLosses addObject:@(validationLoss)];
     [self setNeedsDisplayInRect:self.bounds];
     [self displayIfNeeded];
 }
@@ -136,7 +229,7 @@ using handwriting::kCanvasPixels;
         NSForegroundColorAttributeName: NSColor.darkGrayColor
     };
 
-    [@"Epoch Bazlı Eğitim Loss Grafiği" drawAtPoint:NSMakePoint(16, bounds.size.height - 24)
+    [@"Eğitim / Validation Loss Grafiği" drawAtPoint:NSMakePoint(16, bounds.size.height - 24)
                                      withAttributes:titleAttr];
 
     const NSUInteger count = self.trainingLosses.count;
@@ -157,18 +250,23 @@ using handwriting::kCanvasPixels;
     // Y ekseni üst sınırı
     float yMax = 0.01F;
     for (NSUInteger i = 0; i < self.trainingLosses.count; i++) {
-        NSNumber* v = self.trainingLosses[i];
-        yMax = max(yMax, v.floatValue);
+        yMax = max(yMax, self.trainingLosses[i].floatValue);
+        yMax = max(yMax, self.validationLosses[i].floatValue);
     }
     yMax *= 1.15F;
 
     // Sağ üstte gösterge (Legend)
     NSColor* barColor  = [NSColor colorWithRed:0.18 green:0.38 blue:0.85 alpha:0.88];
     NSColor* barBorder = [NSColor colorWithRed:0.06 green:0.18 blue:0.65 alpha:1.0];
+    NSColor* validationColor = [NSColor colorWithRed:0.95 green:0.55 blue:0.12 alpha:0.92];
     [barColor setFill];
-    NSRectFill(NSMakeRect(right - 210, bounds.size.height - 23, 12, 12));
-    [@"Mavi Sütun: Eğitim Loss" drawAtPoint:NSMakePoint(right - 192, bounds.size.height - 25)
-                            withAttributes:axisTitleAttr];
+    NSRectFill(NSMakeRect(right - 340, bounds.size.height - 23, 12, 12));
+    [@"Mavi: Eğitim Loss" drawAtPoint:NSMakePoint(right - 322, bounds.size.height - 25)
+                      withAttributes:axisTitleAttr];
+    [validationColor setFill];
+    NSRectFill(NSMakeRect(right - 170, bounds.size.height - 23, 12, 12));
+    [@"Turuncu: Validation Loss" drawAtPoint:NSMakePoint(right - 152, bounds.size.height - 25)
+                             withAttributes:axisTitleAttr];
 
     // Yatay ızgara + Y etiketleri
     constexpr int kGridLines = 5;
@@ -206,18 +304,24 @@ using handwriting::kCanvasPixels;
     const CGFloat barMargin  = groupWidth * 0.12;
     const CGFloat barWidth   = groupWidth - barMargin * 2.0;
 
+    // Her epoch icin yan yana iki sutun: egitim (mavi), validation (turuncu).
+    const CGFloat halfWidth = barWidth / 2.0;
     for (NSUInteger i = 0; i < count; i++) {
-        const float loss = self.trainingLosses[i].floatValue;
-        const CGFloat barH = (top - bottom) * clamp(loss / yMax, 0.0F, 1.0F);
         const CGFloat barX = left + groupWidth * i + barMargin;
-        NSRect barRect = NSMakeRect(barX, bottom, barWidth, max(barH, 1.0));
-
-        [barColor setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:barRect xRadius:2 yRadius:2] fill];
-        [barBorder setStroke];
-        NSBezierPath* border = [NSBezierPath bezierPathWithRoundedRect:barRect xRadius:2 yRadius:2];
-        border.lineWidth = 0.6;
-        [border stroke];
+        const float losses[2] = {self.trainingLosses[i].floatValue,
+                                 self.validationLosses[i].floatValue};
+        for (int series = 0; series < 2; series++) {
+            const CGFloat barH = (top - bottom) * clamp(losses[series] / yMax, 0.0F, 1.0F);
+            const NSRect barRect = NSMakeRect(barX + halfWidth * series, bottom,
+                                              halfWidth, max(barH, 1.0));
+            NSBezierPath* bar = [NSBezierPath bezierPathWithRoundedRect:barRect
+                                                               xRadius:2 yRadius:2];
+            [(series == 0 ? barColor : validationColor) setFill];
+            [bar fill];
+            [barBorder setStroke];
+            bar.lineWidth = 0.6;
+            [bar stroke];
+        }
 
         // X ekseni epoch numarası
         const int epochNum = static_cast<int>(i) + 1;
@@ -549,7 +653,8 @@ struct MacTrainingContext {
         reports = handwriting::load_training_history(historyPath, count);
         [_lossGraph resetGraph];
         for (int i = 0; i < count; i++) {
-            [_lossGraph addTrainingLoss:reports[i].training_loss];
+            [_lossGraph addTrainingLoss:reports[i].training_loss
+                         validationLoss:reports[i].validation_loss];
         }
         _progress.doubleValue = 100;
         [self appendLog:[@"Eğitim geçmişi yüklendi: "
@@ -597,27 +702,19 @@ struct MacTrainingContext {
         handwriting::EpochReport* reports = nullptr;
         try {
             config = handwriting::load_config(configPath);
+            if (config->training_source_count == 0) {
+                throw runtime_error("Config en az bir train_source icermeli");
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 [strongSelf appendLog:@"Veriler yükleniyor ve %80/%10/%10 ayrılıyor…"];
                 strongSelf->_statusLabel.stringValue = @"Durum: Veri hazırlanıyor…";
             });
-            all = handwriting::load_sources(config->training_sources,
-                                             config->training_source_count,
-                                             config->architecture.output_classes);
-            handwriting::split_dataset_three_way(*all, config->validation_ratio,
-                config->test_ratio, config->training.shuffle_seed,
-                training, validation, test);
-            delete all; all = nullptr;
+            handwriting::prepare_data(*config, all, training, validation, test);
             names = handwriting::load_class_names(config->class_names_path,
                                                    config->architecture.output_classes);
             model = new handwriting::CNN(config->architecture, config->training.shuffle_seed);
-            ostringstream split;
-            split << "Train=" << training->size() << " | Validation=" << validation->size()
-                  << " | Test=" << test->size() << " | Eğitim: tek CNN | Validation CPU thread="
-                  << (config->training.cpu_threads == 0
-                          ? static_cast<int>(thread::hardware_concurrency())
-                          : config->training.cpu_threads);
-            const string splitText = split.str();
+            const string splitText = handwriting::describe_split(*config, *training,
+                                                                 *validation, *test);
             dispatch_async(dispatch_get_main_queue(), ^{
                 [strongSelf appendLog:handwriting::ns_string(splitText)];
                 strongSelf->_statusLabel.stringValue = @"Durum: Eğitim başladı";
@@ -630,17 +727,9 @@ struct MacTrainingContext {
                     MacTrainingContext* context = static_cast<MacTrainingContext*>(raw);
                     [context->controller receiveEpoch:report total:context->totalEpochs];
                 }, &context, nullptr, nullptr, &strongSelf->_cancelRequested);
-            model->save(config->model_path, names, config->architecture.output_classes,
-                "28x28 grayscale [0,1]; CPU shared trunk multi-head; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
-            handwriting::save_training_history(config->history_path, reports, reportCount);
-            handwriting::Metrics* metrics = handwriting::Trainer::evaluate(*model, *test);
-            ostringstream result;
-            result << fixed << setprecision(6)
-                   << "Test loss=" << metrics->loss << " | Test doğruluk="
-                   << setprecision(2) << metrics->accuracy << '%';
-            const string resultText = result.str();
+            const string resultText = handwriting::save_and_test(*config, *model, names,
+                                                                 reports, reportCount, *test);
             const string modelPath = config->model_path;
-            delete metrics;
             delete[] reports; reports = nullptr;
             delete model; model = nullptr;
             delete[] names; names = nullptr;
@@ -649,31 +738,39 @@ struct MacTrainingContext {
             delete test; test = nullptr;
             delete config; config = nullptr;
             dispatch_async(dispatch_get_main_queue(), ^{
-                [strongSelf appendLog:handwriting::ns_string(resultText)];
-                strongSelf->_progress.doubleValue = 100;
-                [strongSelf setBusy:NO];
-                NSString* loadError = nil;
-                [strongSelf loadModelAtPath:handwriting::ns_string(modelPath) error:&loadError];
-                strongSelf->_statusLabel.stringValue = @"Durum: Eğitim tamamlandı";
+                [strongSelf finishTraining:handwriting::ns_string(modelPath)
+                                    result:handwriting::ns_string(resultText)];
             });
         } catch (const exception& error) {
             const string message = error.what();
             delete[] reports; delete model; delete[] names;
             delete all; delete training; delete validation; delete test; delete config;
             dispatch_async(dispatch_get_main_queue(), ^{
-                [strongSelf setBusy:NO];
-                strongSelf->_statusLabel.stringValue = strongSelf->_cancelRequested.load()
-                    ? @"Durum: Eğitim durduruldu"
-                    : [@"Hata: " stringByAppendingString:handwriting::ns_string(message)];
-                [strongSelf appendLog:strongSelf->_statusLabel.stringValue];
+                [strongSelf showTrainingError:handwriting::ns_string(message)];
             });
         }
     });
 }
+- (void)finishTraining:(NSString*)modelPath result:(NSString*)resultText {
+    [self appendLog:resultText];
+    _progress.doubleValue = 100;
+    [self setBusy:NO];
+    NSString* loadError = nil;
+    [self loadModelAtPath:modelPath error:&loadError];
+    _statusLabel.stringValue = @"Durum: Eğitim tamamlandı";
+}
+- (void)showTrainingError:(NSString*)message {
+    [self setBusy:NO];
+    _statusLabel.stringValue = _cancelRequested.load()
+        ? @"Durum: Eğitim durduruldu"
+        : [@"Hata: " stringByAppendingString:message];
+    [self appendLog:_statusLabel.stringValue];
+}
 - (void)receiveEpoch:(const handwriting::EpochReport&)report total:(int)total {
     const handwriting::EpochReport copy = report;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self->_lossGraph addTrainingLoss:copy.training_loss];
+        [self->_lossGraph addTrainingLoss:copy.training_loss
+                           validationLoss:copy.validation_loss];
         self->_progress.doubleValue = 100.0 * copy.epoch / total;
         NSString* text = [NSString stringWithFormat:
             @"Epoch %d/%d | train loss=%.6f, doğruluk=%.2f%% | val loss=%.6f, doğruluk=%.2f%%",
@@ -682,6 +779,14 @@ struct MacTrainingContext {
         self->_statusLabel.stringValue = text;
         [self appendLog:text];
     });
+}
+// Son tahminin feature map'lerini kaydet ve pencerede goster.
+- (void)showFeatureMaps {
+    const string directory = handwriting::project_file("feature_maps/shared");
+    handwriting::FeatureMapExporter::export_all(*_model, directory, "last_prediction");
+    [_featureWindow showMapsFromDirectory:handwriting::ns_string(directory)];
+    [self appendLog:[@"Feature map penceresi açıldı: "
+                        stringByAppendingString:handwriting::ns_string(directory)]];
 }
 - (void)predict:(id)sender {
     if (!_model) {
@@ -699,60 +804,12 @@ struct MacTrainingContext {
         else if (_classCount == 26) { begin = 0; end = 26; }
         else if (_classCount == 10) { begin = 0; end = 10; }
 
-        // Top-3 tahminleri bul (tekrarsız sıralama)
-        const int range = end - begin;
         int top[3] = {-1, -1, -1};
-        for (int slot = 0; slot < 3 && slot < range; slot++) {
-            for (int i = begin; i < end; i++) {
-                bool already_used = false;
-                for (int s = 0; s < slot; s++) { if (top[s] == i) { already_used = true; break; } }
-                if (already_used) {
-                    continue;
-                }
-                if (top[slot] == -1 || probabilities[i] > probabilities[top[slot]]) {
-                    top[slot] = i;
-                }
-            }
-        }
+        handwriting::find_top_three(probabilities, begin, end, top);
+        _predictionLabel.stringValue = handwriting::format_predictions(
+            probabilities, begin, end, top, _classNames, letters);
 
-        auto className = [&](int idx) -> string {
-            string name = _classNames[idx];
-            if (letters && name.size() == 1) {
-                name += '/'; name += static_cast<char>(tolower(name[0]));
-            }
-            return name;
-        };
-
-        // Secili basliktaki TUM sigmoid skorlarini normalize et.
-        // Softmax degildir: exp kullanilmaz, egitim ciktilari degismez.
-        double total = 0.0;
-        for (int i = begin; i < end; i++) {
-            total += probabilities[i];
-        }
-
-        NSMutableString* result = [NSMutableString string];
-        for (int slot = 0; slot < 3 && top[slot] >= 0; slot++) {
-            string name = className(top[slot]);
-            if (total > 0.0 && isfinite(total)) {
-                const double percentage = 100.0 * probabilities[top[slot]] / total;
-                [result appendFormat:@"%d. %s (%.2f%%)\n",
-                    slot + 1, name.c_str(), percentage];
-            } else {
-                [result appendFormat:@"%d. %s (normalize edilemedi)\n",
-                    slot + 1, name.c_str()];
-            }
-        }
-        // Son \n'i kaldır
-        if (result.length > 0) {
-            [result deleteCharactersInRange:NSMakeRange(result.length - 1, 1)];
-        }
-        _predictionLabel.stringValue = result;
-
-        const string directory = handwriting::project_file("feature_maps/shared");
-        handwriting::FeatureMapExporter::export_all(*_model, directory, "last_prediction");
-        [_featureWindow showMapsFromDirectory:handwriting::ns_string(directory)];
-        [self appendLog:[@"Feature map penceresi açıldı: "
-                            stringByAppendingString:handwriting::ns_string(directory)]];
+        [self showFeatureMaps];
     } catch (const exception& error) {
         _predictionLabel.stringValue = [@"Tahmin hatası: "
             stringByAppendingString:handwriting::ns_string(error.what())];
