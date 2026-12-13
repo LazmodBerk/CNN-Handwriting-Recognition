@@ -141,8 +141,8 @@ Model yolu da otomatik olarak proje kokundeki su dosyayi gosterir:
 handwriting_shared_heads_sigmoid.model
 ```
 
-Bu dosya ilk acilista henuz mevcut olmayabilir; bu normaldir. `Egitimi Baslat`
-ile egitim tamamlandiginda model bu yola kaydedilir ve otomatik yuklenir. Daha
+Egitilmis model depoda hazir gelir ve acilista yuklenir. `Egitimi Baslat`
+ile yeniden egitirseniz model bu yola kaydedilir ve otomatik yuklenir. Daha
 sonraki acilislarda kayitli model otomatik bulunur. Elle yuklemek gerekirse model
 alanina bu yolu yazip `Yukle` dugmesine basin.
 
@@ -169,11 +169,11 @@ basliklarindan yalnizca gercek etikete ait baslik ve ortak katmanlar guncellenir
 `cpu_threads` dogrulamadaki paralel degerlendirmeyi ayarlar; `0` otomatik secimdir.
 Test islemi otomatik thread sayisini kullanir.
 
-Depodaki eski `handwriting_shared_heads.model` ve `_history.csv` Softmax
-surumune aittir; yeni model HWCNN03 basligi kullanir ve HWCNN01/02 dosyalarini
-reddeder. Quick ve tam egitim yeni `_sigmoid` dosyalarina kaydedilir. Eski
-model/CSV korunur. Yeni skorlar olasilik degildir; yeni dogruluk ve kayip
-ancak yeniden egitimle olculebilir. CUDA kaynaklari mevcut degildir ve
+Depodaki `handwriting_shared_heads_sigmoid.model` ve
+`handwriting_shared_heads_sigmoid_history.csv` 10 epoch'luk tam egitimin
+sonucudur (test dogrulugu %95,61). Model HWCNN03 basligi kullanir; eski Softmax
+(HWCNN01/02) dosyalari reddedilir. Quick ve tam egitim `_sigmoid` dosyalarina
+kaydedilir. Skorlar olasilik degildir. CUDA kaynaklari mevcut degildir ve
 Sigmoid egitimine uyarlanmis bir CUDA backend'i bu surumde yoktur.
 
 Arayuz yuzdeleri secili basliktaki tum sigmoid skorlarinin (10 rakam veya
