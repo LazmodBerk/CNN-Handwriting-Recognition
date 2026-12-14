@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <thread>
 #include <string>
@@ -104,19 +105,97 @@ string describe_split(const AppConfig& config, const Dataset& training,
     return split.str();
 }
 
-// Modeli ve egitim gecmisini kaydet, testi yap, sonuc metnini dondur.
-string save_and_test(const AppConfig& config, CNN& model, const string* names,
-                     const EpochReport* reports, int report_count, const Dataset& test) {
+// Test report: statistics on the complete test set and five examples per class.
+NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& test) {
+    const int classes = model.architecture().output_classes;
+    if (test.empty() || !names || test.classes() != classes ||
+        test.rows() != model.architecture().input_height ||
+        test.cols() != model.architecture().input_width || model.architecture().input_channels != 1) {
+        throw runtime_error("Test verisi bos veya model ile uyumsuz");
+    }
+    unique_ptr<Metrics> metrics(Trainer::evaluate(model, test));
+    NSMutableArray<NSString*>* labels = [NSMutableArray array];
+    NSMutableArray<NSNumber*>* errors = [NSMutableArray array];
+    NSMutableArray<NSString*>* details = [NSMutableArray array];
+    ostringstream overview;
+    overview << "Sinif | Test | Dogru | Yanlis | Dogruluk % | Hata %\n";
+    uint64_t total = 0, correct = 0, digits = 0, goodDigits = 0, letters = 0, goodLetters = 0;
+    for (int c = 0; c < classes; ++c) {
+        uint64_t n = 0;
+        for (int p = 0; p < classes; ++p) n += metrics->confusion_matrix[size_t(c)*classes+p];
+        const uint64_t ok = metrics->confusion_matrix[size_t(c)*classes+c];
+        total += n; correct += ok;
+        if (classes == 36) {
+            if (c < 10) { digits += n; goodDigits += ok; }
+            else { letters += n; goodLetters += ok; }
+        }
+        const double err = n ? 100.0 * (n-ok)/n : -1.0;
+        [labels addObject:ns_string(names[c])];
+        [errors addObject:@(err)];
+        ostringstream row;
+        row << fixed << setprecision(2) << names[c] << " | " << n << " | " << ok
+            << " | " << (n-ok) << " | ";
+        if (n) row << (100.0-err) << " | " << err;
+        else row << "N/A | N/A";
+        overview << row.str() << '\n';
+        ostringstream detail;
+        detail << "Sinif | Test | Dogru | Yanlis | Dogruluk % | Hata %\n"
+               << row.str() << "\n\nYanlis tahminler (gercek -> tahmin: adet)\n";
+        if (n == ok) detail << (n ? "Yanlis tahmin yok.\n" : "Test ornegi yok.\n");
+        for (int p = 0; p < classes; ++p) {
+            const uint64_t count = metrics->confusion_matrix[size_t(c)*classes+p];
+            if (p != c && count) detail << names[c] << " -> " << names[p] << ": " << count << '\n';
+        }
+        detail << "\nTest sirasindaki ilk 5 ornek (sinif istatistigi tum orneklerden):\n";
+        detail << fixed;
+        int shown = 0;
+        for (size_t i = 0; i < test.size() && shown < 5; ++i) {
+            if (test.label(i) != c) continue;
+            const float* scores = model.forward(test.image(i));
+            const int p = model.predicted_class_for_target(c);
+            detail << "\nOrnek #" << (i+1) << " | Gercek: " << names[c] << " | Tahmin: "
+                   << names[p] << (p == c ? " | DOGRU" : " | YANLIS")
+                   << " | Loss: " << setprecision(6) << model.loss_for_target(c) << '\n';
+            int begin = 0, end = classes;
+            if (model.has_separate_output_heads() && classes == 36) {
+                begin = c < 10 ? 0 : 10; end = c < 10 ? 10 : 36;
+            }
+            for (int k = begin; k < end; ++k)
+                detail << names[k] << ':' << setprecision(4) << scores[k]
+                       << ((k-begin+1)%6 == 0 ? "\n" : "  ");
+            detail << '\n';
+            ++shown;
+        }
+        [details addObject:ns_string(detail.str())];
+    }
+    ostringstream summary;
+    summary << fixed << setprecision(2) << "Test: " << total << " | Dogru: " << correct
+            << " | Yanlis: " << (total-correct) << " | Dogruluk: " << metrics->accuracy
+            << "% | Hata: " << (100.0-metrics->accuracy) << "%\n"
+            << "Ortalama test loss (yarim kare hata): " << setprecision(6) << metrics->loss;
+    if (classes == 36) {
+        summary << setprecision(2) << "\nRakam: ";
+        if (digits) summary << 100.0*goodDigits/digits << "% (" << goodDigits << '/' << digits << ')';
+        else summary << "N/A";
+        summary << " | Harf: ";
+        if (letters) summary << 100.0*goodLetters/letters << "% (" << goodLetters << '/' << letters << ')';
+        else summary << "N/A";
+    }
+    summary << "\n" << (model.has_separate_output_heads()
+        ? "Degerlendirme: gercek etiketin ait oldugu cikis basligi (rakam/harf modu biliniyor)."
+        : "Degerlendirme: tum siniflar arasinda argmax.");
+    overview << "\nSinif secerek yanlis tahminleri ve ornek skorlarini inceleyin.\n"
+             << "Sigmoid skorlari bagimsizdir, toplamlari 1 olmak zorunda degildir.\n";
+    return @{@"summary":ns_string(summary.str()), @"labels":labels, @"errors":errors,
+             @"overall":ns_string(overview.str()), @"details":details};
+}
+
+NSDictionary* save_and_test(const AppConfig& config, CNN& model, const string* names,
+                            const EpochReport* reports, int report_count, const Dataset& test) {
     model.save(config.model_path, names, config.architecture.output_classes,
         "28x28 grayscale [0,1]; CPU shared trunk multi-head; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
     save_training_history(config.history_path, reports, report_count);
-    Metrics* metrics = Trainer::evaluate(model, test);
-    ostringstream result;
-    result << fixed << setprecision(6)
-           << "Test loss=" << metrics->loss << " | Test doğruluk="
-           << setprecision(2) << metrics->accuracy << '%';
-    delete metrics;
-    return result.str();
+    return make_test_report(model, names, test);
 }
 
 // [begin, end) araligindaki en yuksek 3 skorun indekslerini bul; bos yerler -1 kalir.
@@ -177,6 +256,37 @@ NSString* format_predictions(const float* probabilities, int begin, int end,
 using handwriting::kCanvasPixels;
 
 @class MacController;
+
+@interface TestErrorGraphView : NSView
+@property(nonatomic, copy) NSArray<NSString*>* labels;
+@property(nonatomic, copy) NSArray<NSNumber*>* errors;
+@end
+@implementation TestErrorGraphView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    [NSColor.windowBackgroundColor setFill];
+    NSRectFill(dirtyRect);
+    NSDictionary* style = @{NSFontAttributeName:[NSFont systemFontOfSize:12],
+                            NSForegroundColorAttributeName:NSColor.labelColor};
+    [@"Sınıf    Doğru (yeşil) / Yanlış (kırmızı)    Hata" drawAtPoint:NSMakePoint(8,5) withAttributes:style];
+    const CGFloat width = std::max<CGFloat>(100, self.bounds.size.width-120);
+    for (NSUInteger i=0; i<self.labels.count; ++i) {
+        const CGFloat y = 30+23*i;
+        [self.labels[i] drawAtPoint:NSMakePoint(10,y) withAttributes:style];
+        const double e = self.errors[i].doubleValue;
+        if (e<0) {
+            [@"Test örneği yok" drawAtPoint:NSMakePoint(48,y) withAttributes:style];
+            continue;
+        }
+        const CGFloat wrong = width * std::min(100.0,std::max(0.0,e))/100.0;
+        [NSColor.systemGreenColor setFill];
+        NSRectFill(NSMakeRect(48,y+2,width-wrong,13));
+        [NSColor.systemRedColor setFill];
+        NSRectFill(NSMakeRect(48+width-wrong,y+2,wrong,13));
+        [[NSString stringWithFormat:@"%.1f%%",e] drawAtPoint:NSMakePoint(55+width,y) withAttributes:style];
+    }
+}
+@end
 
 @interface LossGraphView : NSView
 @property(nonatomic, strong) NSMutableArray<NSNumber*>* trainingLosses;
@@ -472,6 +582,11 @@ struct MacTrainingContext {
 @property(nonatomic, copy) NSString* initialModelPath;
 - (void)receiveEpoch:(const handwriting::EpochReport&)report total:(int)total;
 - (void)loadHistoryForModelPath:(NSString*)modelPath;
+- (void)finishTraining:(NSString*)modelPath result:(NSDictionary*)report;
+- (void)showTestReport:(NSDictionary*)report;
+- (void)runTest:(id)sender;
+- (void)selectTestClass:(id)sender;
+- (void)saveTestReport:(id)sender;
 @end
 
 @implementation MacController {
@@ -485,6 +600,11 @@ struct MacTrainingContext {
     NSPopUpButton* _modePopup;
     NSButton* _trainButton;
     NSButton* _stopButton;
+    NSButton* _testButton;
+    NSWindow* _testReportWindow;
+    NSDictionary* _testReport;
+    NSTextView* _testDetail;
+    NSPopUpButton* _testClassPopup;
     DrawingCanvasView* _canvas;
     LossGraphView* _lossGraph;
     FeatureMapWindowController* _featureWindow;
@@ -553,6 +673,9 @@ struct MacTrainingContext {
                         action:@selector(stopTraining:)];
     _stopButton.enabled = NO;
     [content addSubview:_stopButton];
+    _testButton = [self button:@"Test Et" frame:NSMakeRect(20,175,135,32)
+                         action:@selector(runTest:)];
+    [content addSubview:_testButton];
     [content addSubview:[self button:@"Temizle" frame:NSMakeRect(340, 686, 105, 36)
                                 action:@selector(clearCanvas:)]];
     [content addSubview:[self button:@"Tahmin Et" frame:NSMakeRect(455, 686, 115, 36)
@@ -617,7 +740,137 @@ struct MacTrainingContext {
     _trainButton.enabled = !busy;
     _stopButton.enabled = busy;
     _configField.enabled = !busy;
+    _testButton.enabled = !busy;
 }
+- (void)showTestReport:(NSDictionary*)report {
+    _testReport = report;
+    [_testReportWindow close];
+    _testReportWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,1090,680)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+        backing:NSBackingStoreBuffered defer:NO];
+    [_testReportWindow setReleasedWhenClosed:NO];
+    _testReportWindow.title = @"Test Sonuçları — Sınıf Bazlı Hata Analizi";
+    NSView* content = _testReportWindow.contentView;
+    NSTextField* summary = [self label:report[@"summary"] frame:NSMakeRect(18,570,1054,94)];
+    summary.maximumNumberOfLines = 5;
+    summary.lineBreakMode = NSLineBreakByWordWrapping;
+    summary.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
+    [content addSubview:summary];
+    [content addSubview:[self label:@"Sınıf bazlı doğruluk / hata grafiği"
+                              frame:NSMakeRect(18,540,410,24)]];
+    NSScrollView* graphScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18,18,430,520)];
+    graphScroll.hasVerticalScroller = YES;
+    graphScroll.borderType = NSBezelBorder;
+    NSArray* labels = report[@"labels"];
+    TestErrorGraphView* graph = [[TestErrorGraphView alloc]
+        initWithFrame:NSMakeRect(0,0,408,std::max<CGFloat>(510,36+23*labels.count))];
+    graph.labels = labels;
+    graph.errors = report[@"errors"];
+    graphScroll.documentView = graph;
+    [content addSubview:graphScroll];
+    _testClassPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(463,538,310,30)];
+    [_testClassPopup addItemWithTitle:@"Tüm sınıflar — özet"];
+    for (NSString* name in labels) [_testClassPopup addItemWithTitle:[@"Sınıf: " stringByAppendingString:name]];
+    _testClassPopup.target = self;
+    _testClassPopup.action = @selector(selectTestClass:);
+    [content addSubview:_testClassPopup];
+    [content addSubview:[self button:@"Raporu Kaydet…" frame:NSMakeRect(872,538,200,30)
+                                 action:@selector(saveTestReport:)]];
+    NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(463,18,609,516)];
+    scroll.hasVerticalScroller = YES;
+    scroll.borderType = NSBezelBorder;
+    _testDetail = [[NSTextView alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,scroll.contentSize.height)];
+    _testDetail.editable = NO;
+    _testDetail.verticallyResizable = YES;
+    _testDetail.horizontallyResizable = NO;
+    _testDetail.autoresizingMask = NSViewWidthSizable;
+    _testDetail.textContainer.widthTracksTextView = YES;
+    _testDetail.textContainer.containerSize = NSMakeSize(scroll.contentSize.width, CGFLOAT_MAX);
+    _testDetail.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+    scroll.documentView = _testDetail;
+    _testDetail.string = report[@"overall"];
+    [content addSubview:scroll];
+    [_testReportWindow center];
+    [_testReportWindow makeKeyAndOrderFront:nil];
+}
+- (void)selectTestClass:(id)sender {
+    const NSInteger i = _testClassPopup.indexOfSelectedItem-1;
+    NSArray* details = _testReport[@"details"];
+    _testDetail.string = (i>=0 && (NSUInteger)i<details.count) ? details[(NSUInteger)i] : _testReport[@"overall"];
+    [_testDetail scrollRangeToVisible:NSMakeRange(0,0)];
+}
+- (void)saveTestReport:(id)sender {
+    if (!_testReport) return;
+    NSSavePanel* panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = @"cnn_test_report.txt";
+    if ([panel runModal] != NSModalResponseOK) return;
+    NSMutableString* report = [NSMutableString stringWithString:_testReport[@"summary"]];
+    [report appendFormat:@"\n\n%@\n",_testReport[@"overall"]];
+    for (NSString* detail in _testReport[@"details"])
+        [report appendFormat:@"\n----------------------------------------\n%@\n",detail];
+    NSError* error = nil;
+    if (![report writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&error])
+        [self appendLog:[@"Test raporu kaydedilemedi: " stringByAppendingString:error.localizedDescription]];
+    else [self appendLog:[@"Test raporu kaydedildi: " stringByAppendingString:panel.URL.path]];
+}
+- (void)runTest:(id)sender {
+    const string modelPath = _modelField.stringValue.UTF8String;
+    const string configPath = _configField.stringValue.UTF8String;
+    [self setBusy:YES];
+    _stopButton.enabled = NO;
+    _statusLabel.stringValue = @"Durum: Test verisi hazırlanıyor…";
+    [self appendLog:@"Kayıtlı model ile test başlatıldı."];
+    __weak MacController* weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool {
+            MacController* strongSelf = weakSelf;
+            if (!strongSelf) return;
+            handwriting::Dataset* all=nullptr;
+            handwriting::Dataset* training=nullptr;
+            handwriting::Dataset* validation=nullptr;
+            handwriting::Dataset* test=nullptr;
+            string* names=nullptr;
+            try {
+                unique_ptr<handwriting::AppConfig> config(handwriting::load_config(configPath));
+                int classes=0;
+                string preprocessing;
+                unique_ptr<handwriting::CNN> model(handwriting::CNN::load(modelPath,names,classes,preprocessing));
+                if (classes != config->architecture.output_classes)
+                    throw runtime_error("Model ve config sinif sayilari uyusmuyor");
+                if (config->test_source_count > 0) {
+                    test = handwriting::load_sources(config->test_sources,config->test_source_count,classes);
+                } else {
+                    if (config->training_source_count <= 0) throw runtime_error("Config veri kaynagi icermiyor");
+                    handwriting::prepare_data(*config,all,training,validation,test);
+                }
+                delete training; training=nullptr;
+                delete validation; validation=nullptr;
+                if (!test) throw runtime_error("Test veri seti olusturulamadi");
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    strongSelf->_statusLabel.stringValue = @"Durum: Test çalışıyor…";
+                });
+                NSDictionary* report = handwriting::make_test_report(*model,names,*test);
+                delete test; test=nullptr;
+                delete[] names; names=nullptr;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [strongSelf setBusy:NO];
+                    strongSelf->_statusLabel.stringValue = @"Durum: Test tamamlandı";
+                    [strongSelf appendLog:report[@"summary"]];
+                    [strongSelf showTestReport:report];
+                });
+            } catch (const exception& error) {
+                delete all; delete training; delete validation; delete test; delete[] names;
+                NSString* message = handwriting::ns_string(error.what());
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [strongSelf setBusy:NO];
+                    strongSelf->_statusLabel.stringValue = @"Durum: Test hatası";
+                    [strongSelf appendLog:[@"Test hatası: " stringByAppendingString:message]];
+                });
+            }
+        }
+    });
+}
+
 - (void)selectConfig:(id)sender {
     NSOpenPanel* panel = [NSOpenPanel openPanel];
     if ([panel runModal] == NSModalResponseOK) {
@@ -716,6 +969,11 @@ struct MacTrainingContext {
                 strongSelf->_statusLabel.stringValue = @"Durum: Veri hazırlanıyor…";
             });
             handwriting::prepare_data(*config, all, training, validation, test);
+            if (config->test_source_count > 0) {
+                delete test; test = nullptr;
+                test = handwriting::load_sources(config->test_sources, config->test_source_count,
+                                                  config->architecture.output_classes);
+            }
             names = handwriting::load_class_names(config->class_names_path,
                                                    config->architecture.output_classes);
             model = new handwriting::CNN(config->architecture, config->training.shuffle_seed);
@@ -733,8 +991,8 @@ struct MacTrainingContext {
                     MacTrainingContext* context = static_cast<MacTrainingContext*>(raw);
                     [context->controller receiveEpoch:report total:context->totalEpochs];
                 }, &context, nullptr, nullptr, &strongSelf->_cancelRequested);
-            const string resultText = handwriting::save_and_test(*config, *model, names,
-                                                                 reports, reportCount, *test);
+            NSDictionary* report = handwriting::save_and_test(*config, *model, names,
+                                                               reports, reportCount, *test);
             const string modelPath = config->model_path;
             delete[] reports; reports = nullptr;
             delete model; model = nullptr;
@@ -745,7 +1003,7 @@ struct MacTrainingContext {
             delete config; config = nullptr;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [strongSelf finishTraining:handwriting::ns_string(modelPath)
-                                    result:handwriting::ns_string(resultText)];
+                                    result:report];
             });
         } catch (const exception& error) {
             const string message = error.what();
@@ -757,13 +1015,14 @@ struct MacTrainingContext {
         }
     });
 }
-- (void)finishTraining:(NSString*)modelPath result:(NSString*)resultText {
-    [self appendLog:resultText];
+- (void)finishTraining:(NSString*)modelPath result:(NSDictionary*)report {
+    [self appendLog:report[@"summary"]];
     _progress.doubleValue = 100;
     [self setBusy:NO];
     NSString* loadError = nil;
     [self loadModelAtPath:modelPath error:&loadError];
     _statusLabel.stringValue = @"Durum: Eğitim tamamlandı";
+    [self showTestReport:report];
 }
 - (void)showTrainingError:(NSString*)message {
     [self setBusy:NO];
