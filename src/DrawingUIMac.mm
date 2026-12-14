@@ -117,8 +117,22 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
     NSMutableArray<NSString*>* labels = [NSMutableArray array];
     NSMutableArray<NSNumber*>* errors = [NSMutableArray array];
     NSMutableArray<NSString*>* details = [NSMutableArray array];
+    NSMutableArray<NSString*>* rows = [NSMutableArray array];
+    // Fixed character widths; the view uses a monospaced font.
+    const auto formatRow = [](const string& label, const string& testCount,
+                              const string& correctCount, const string& wrongCount,
+                              const string& accuracy, const string& error) {
+        ostringstream out;
+        out << left << setw(6) << label << " | "
+            << right << setw(7) << testCount << " | "
+            << setw(7) << correctCount << " | " << setw(7) << wrongCount << " | "
+            << setw(10) << accuracy << " | " << setw(7) << error;
+        return out.str();
+    };
+    const string header = formatRow("Sinif", "Test", "Dogru", "Yanlis", "Dogruluk %", "Hata %");
+    const string separator(header.size(), '-');
     ostringstream overview;
-    overview << "Sinif | Test | Dogru | Yanlis | Dogruluk % | Hata %\n";
+    overview << header << '\n' << separator << '\n';
     uint64_t total = 0, correct = 0, digits = 0, goodDigits = 0, letters = 0, goodLetters = 0;
     for (int c = 0; c < classes; ++c) {
         uint64_t n = 0;
@@ -132,15 +146,20 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
         const double err = n ? 100.0 * (n-ok)/n : -1.0;
         [labels addObject:ns_string(names[c])];
         [errors addObject:@(err)];
-        ostringstream row;
-        row << fixed << setprecision(2) << names[c] << " | " << n << " | " << ok
-            << " | " << (n-ok) << " | ";
-        if (n) row << (100.0-err) << " | " << err;
-        else row << "N/A | N/A";
-        overview << row.str() << '\n';
+        ostringstream accuracyText, errorText;
+        if (n) {
+            accuracyText << fixed << setprecision(2) << (100.0-err);
+            errorText << fixed << setprecision(2) << err;
+        } else {
+            accuracyText << "N/A"; errorText << "N/A";
+        }
+        const string row = formatRow(names[c], to_string(n), to_string(ok), to_string(n-ok),
+                                     accuracyText.str(), errorText.str());
+        overview << row << '\n';
+        [rows addObject:ns_string(row)];
         ostringstream detail;
-        detail << "Sinif | Test | Dogru | Yanlis | Dogruluk % | Hata %\n"
-               << row.str() << "\n\nYanlis tahminler (gercek -> tahmin: adet)\n";
+        detail << header << '\n' << separator << '\n'
+               << row << "\n\nYanlis tahminler (gercek -> tahmin: adet)\n";
         if (n == ok) detail << (n ? "Yanlis tahmin yok.\n" : "Test ornegi yok.\n");
         for (int p = 0; p < classes; ++p) {
             const uint64_t count = metrics->confusion_matrix[size_t(c)*classes+p];
@@ -184,10 +203,39 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
     summary << "\n" << (model.has_separate_output_heads()
         ? "Degerlendirme: gercek etiketin ait oldugu cikis basligi (rakam/harf modu biliniyor)."
         : "Degerlendirme: tum siniflar arasinda argmax.");
-    overview << "\nSinif secerek yanlis tahminleri ve ornek skorlarini inceleyin.\n"
-             << "Sigmoid skorlari bagimsizdir, toplamlari 1 olmak zorunda degildir.\n";
+    overview << "\nSigmoid skorlari bagimsizdir, toplamlari 1 olmak zorunda degildir.\n";
+    NSMutableArray<NSDictionary*>* groups = [NSMutableArray array];
+    const auto addGroup = [&](NSString* title, NSUInteger start, NSUInteger length,
+                              uint64_t groupTotal, uint64_t groupCorrect) {
+        const NSRange range = NSMakeRange(start, length);
+        NSMutableString* table = [NSMutableString stringWithFormat:@"%@\n\n%@\n%@\n",
+            title, ns_string(header), ns_string(separator)];
+        for (NSString* row in [rows subarrayWithRange:range]) {
+            [table appendFormat:@"%@\n", row];
+        }
+        ostringstream acc, err;
+        if (groupTotal) {
+            acc << fixed << setprecision(2) << 100.0 * groupCorrect / groupTotal;
+            err << fixed << setprecision(2) << 100.0 * (groupTotal-groupCorrect) / groupTotal;
+        } else {
+            acc << "N/A"; err << "N/A";
+        }
+        [table appendFormat:@"%@\n%@\n\n", ns_string(separator),
+            ns_string(formatRow("Toplam", to_string(groupTotal), to_string(groupCorrect),
+                                to_string(groupTotal-groupCorrect), acc.str(), err.str()))];
+        [table appendString:@"Yanlış tahmin ayrıntıları ve örnek sigmoid skorları\nRaporu Kaydet… ile dışa aktarılabilir.\n"];
+        [groups addObject:@{@"title":title, @"labels":[labels subarrayWithRange:range],
+                            @"errors":[errors subarrayWithRange:range], @"table":table}];
+    };
+    if (classes == 36) {
+        addGroup(@"Rakamlar", 0, 10, digits, goodDigits);
+        addGroup(@"Harfler", 10, 26, letters, goodLetters);
+    } else {
+        addGroup(classes == 10 ? @"Rakamlar" : (classes == 26 ? @"Harfler" : @"Sınıflar"),
+                 0, static_cast<NSUInteger>(classes), total, correct);
+    }
     return @{@"summary":ns_string(summary.str()), @"labels":labels, @"errors":errors,
-             @"overall":ns_string(overview.str()), @"details":details};
+             @"overall":ns_string(overview.str()), @"details":details, @"groups":groups};
 }
 
 NSDictionary* save_and_test(const AppConfig& config, CNN& model, const string* names,
@@ -605,6 +653,8 @@ struct MacTrainingContext {
     NSDictionary* _testReport;
     NSTextView* _testDetail;
     NSPopUpButton* _testClassPopup;
+    NSScrollView* _testGraphScroll;
+    TestErrorGraphView* _testGraph;
     DrawingCanvasView* _canvas;
     LossGraphView* _lossGraph;
     FeatureMapWindowController* _featureWindow;
@@ -758,19 +808,17 @@ struct MacTrainingContext {
     [content addSubview:summary];
     [content addSubview:[self label:@"Sınıf bazlı doğruluk / hata grafiği"
                               frame:NSMakeRect(18,540,410,24)]];
-    NSScrollView* graphScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18,18,430,520)];
-    graphScroll.hasVerticalScroller = YES;
-    graphScroll.borderType = NSBezelBorder;
-    NSArray* labels = report[@"labels"];
-    TestErrorGraphView* graph = [[TestErrorGraphView alloc]
-        initWithFrame:NSMakeRect(0,0,408,std::max<CGFloat>(510,36+23*labels.count))];
-    graph.labels = labels;
-    graph.errors = report[@"errors"];
-    graphScroll.documentView = graph;
-    [content addSubview:graphScroll];
+    _testGraphScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18,18,430,520)];
+    _testGraphScroll.hasVerticalScroller = YES;
+    _testGraphScroll.borderType = NSBezelBorder;
+    _testGraph = [[TestErrorGraphView alloc]
+        initWithFrame:NSMakeRect(0,0,_testGraphScroll.contentSize.width,510)];
+    _testGraphScroll.documentView = _testGraph;
+    [content addSubview:_testGraphScroll];
     _testClassPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(463,538,310,30)];
-    [_testClassPopup addItemWithTitle:@"Tüm sınıflar — özet"];
-    for (NSString* name in labels) [_testClassPopup addItemWithTitle:[@"Sınıf: " stringByAppendingString:name]];
+    for (NSDictionary* group in report[@"groups"]) {
+        [_testClassPopup addItemWithTitle:group[@"title"]];
+    }
     _testClassPopup.target = self;
     _testClassPopup.action = @selector(selectTestClass:);
     [content addSubview:_testClassPopup];
@@ -788,15 +836,27 @@ struct MacTrainingContext {
     _testDetail.textContainer.containerSize = NSMakeSize(scroll.contentSize.width, CGFLOAT_MAX);
     _testDetail.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
     scroll.documentView = _testDetail;
-    _testDetail.string = report[@"overall"];
     [content addSubview:scroll];
+    [_testClassPopup selectItemAtIndex:0];
+    [self selectTestClass:nil];
     [_testReportWindow center];
     [_testReportWindow makeKeyAndOrderFront:nil];
 }
 - (void)selectTestClass:(id)sender {
-    const NSInteger i = _testClassPopup.indexOfSelectedItem-1;
-    NSArray* details = _testReport[@"details"];
-    _testDetail.string = (i>=0 && (NSUInteger)i<details.count) ? details[(NSUInteger)i] : _testReport[@"overall"];
+    const NSInteger i = _testClassPopup.indexOfSelectedItem;
+    NSArray<NSDictionary*>* groups = _testReport[@"groups"];
+    if (i < 0 || static_cast<NSUInteger>(i) >= groups.count) return;
+    NSDictionary* group = groups[static_cast<NSUInteger>(i)];
+    _testGraph.labels = group[@"labels"];
+    _testGraph.errors = group[@"errors"];
+    const CGFloat height = std::max<CGFloat>(_testGraphScroll.contentSize.height,
+                                             36.0+23.0*_testGraph.labels.count);
+    [_testGraph setFrameSize:NSMakeSize(_testGraphScroll.contentSize.width,height)];
+    [_testGraph setNeedsDisplay:YES];
+    [_testGraphScroll.contentView scrollToPoint:NSZeroPoint];
+    [_testGraphScroll reflectScrolledClipView:_testGraphScroll.contentView];
+    _testDetail.string = group[@"table"];
+    _testDetail.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
     [_testDetail scrollRangeToVisible:NSMakeRange(0,0)];
 }
 - (void)saveTestReport:(id)sender {
@@ -805,7 +865,9 @@ struct MacTrainingContext {
     panel.nameFieldStringValue = @"cnn_test_report.txt";
     if ([panel runModal] != NSModalResponseOK) return;
     NSMutableString* report = [NSMutableString stringWithString:_testReport[@"summary"]];
-    [report appendFormat:@"\n\n%@\n",_testReport[@"overall"]];
+    for (NSDictionary* group in _testReport[@"groups"]) {
+        [report appendFormat:@"\n\n%@\n",group[@"table"]];
+    }
     for (NSString* detail in _testReport[@"details"])
         [report appendFormat:@"\n----------------------------------------\n%@\n",detail];
     NSError* error = nil;
