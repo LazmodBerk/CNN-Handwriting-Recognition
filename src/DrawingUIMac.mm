@@ -934,16 +934,19 @@ struct MacTrainingContext {
     });
 }
 
-// Alanlar secili agin yolunu gosterir; mod degisince onceki agin yollari saklanir.
+// Menu degisince alanlar secili agin varsayilan config ve model yoluna doner;
+// elle girilen yollar baska agin alanina tasinmaz.
 - (void)modeChanged:(id)sender {
     const int mode = [self mode];
-    const int previous = 1 - mode;
-    _configPaths[previous] = _configField.stringValue;
-    _modelPaths[previous] = _modelField.stringValue;
+    _configPaths[mode] = handwriting::ns_string(handwriting::project_file(
+        mode == 0 ? "config/digit.ini" : "config/letter.ini"));
+    _modelPaths[mode] = handwriting::ns_string(handwriting::project_file(
+        mode == 0 ? "handwriting_digit.model" : "handwriting_letter.model"));
     _configField.stringValue = _configPaths[mode];
     _modelField.stringValue = _modelPaths[mode];
     [_lossGraph resetGraph];
-    if (_models[mode]) {
+    _logView.string = @"";
+    if (_models[mode] && filesystem::exists(_modelPaths[mode].UTF8String)) {
         [self loadHistoryForModelPath:_modelPaths[mode]];
     }
     _statusLabel.stringValue = _models[mode] ? @"Durum: Model hazır" : @"Durum: Bu ağ için model yüklenmedi";
@@ -995,13 +998,18 @@ struct MacTrainingContext {
     try {
         reports = handwriting::load_training_history(historyPath, count);
         [_lossGraph resetGraph];
+        [self appendLog:[@"Eğitim geçmişi yüklendi: "
+            stringByAppendingString:handwriting::ns_string(historyPath)]];
         for (int i = 0; i < count; i++) {
             [_lossGraph addTrainingLoss:reports[i].training_loss
                          validationLoss:reports[i].validation_loss];
+            // Eğitim sırasındaki günlük satırıyla aynı biçim.
+            [self appendLog:[NSString stringWithFormat:
+                @"Epoch %d/%d | train loss=%.6f, doğruluk=%.2f%% | val loss=%.6f, doğruluk=%.2f%%",
+                reports[i].epoch, count, reports[i].training_loss, reports[i].training_accuracy,
+                reports[i].validation_loss, reports[i].validation_accuracy]];
         }
         _progress.doubleValue = 100;
-        [self appendLog:[@"Eğitim geçmişi yüklendi: "
-            stringByAppendingString:handwriting::ns_string(historyPath)]];
         delete[] reports;
     } catch (const exception& error) {
         delete[] reports;
@@ -1010,6 +1018,7 @@ struct MacTrainingContext {
     }
 }
 - (void)loadModelAction:(id)sender {
+    _logView.string = @"";
     NSString* error = nil;
     if (![self loadModelAtPath:_modelField.stringValue mode:[self mode] error:&error]) {
         _statusLabel.stringValue = [@"Model hatası: "
@@ -1106,11 +1115,13 @@ struct MacTrainingContext {
     });
 }
 - (void)finishTraining:(NSString*)modelPath result:(NSDictionary*)report {
-    [self appendLog:report[@"summary"]];
     _progress.doubleValue = 100;
     [self setBusy:NO];
+    // Model yuklenince gecmis epoch satirlari gunlukte yeniden yazilir; tekrar olmasin diye temizle.
+    _logView.string = @"";
     NSString* loadError = nil;
     [self loadModelAtPath:modelPath mode:[self mode] error:&loadError];
+    [self appendLog:report[@"summary"]];
     _statusLabel.stringValue = @"Durum: Eğitim tamamlandı";
     [self showTestReport:report];
 }
