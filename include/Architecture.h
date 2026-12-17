@@ -43,8 +43,7 @@ struct Architecture {
     int fully_connected_layer_count;  // Output katmani dahil: 2 veya 3.
     int fc1_neurons;
     int fc2_neurons;
-    int output_classes;
-    bool separate_output_heads;  // Ortak govde + 10 rakam ve 26 harf basligi.
+    int output_classes;  // Rakam agi icin 10, harf agi icin 26.
 
     Architecture();
 };

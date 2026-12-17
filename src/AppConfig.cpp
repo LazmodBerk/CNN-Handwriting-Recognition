@@ -10,7 +10,7 @@ namespace handwriting {
 using namespace std;
 namespace {
 
-string trim(const string& text) {
+string trim(const string& text) {                   // config dosyasındaki ilk ve son boşlukları kaldırır
     size_t first = 0;
     while (first < text.size() && isspace(static_cast<unsigned char>(text[first]))) {
         ++first;
@@ -22,7 +22,7 @@ string trim(const string& text) {
     return text.substr(first, last - first);
 }
 
-string resolve_path(const filesystem::path& base, const string& value) {
+string resolve_path(const filesystem::path& base, const string& value) {            // config dosyası pathlerini kullanılır hale getirir
     if (value.empty()) {
         return value;
     }
@@ -30,7 +30,7 @@ string resolve_path(const filesystem::path& base, const string& value) {
     return (path.is_absolute() ? path : base / path).lexically_normal().string();
 }
 
-DatasetSource parse_source(const string& value, const filesystem::path& base) {
+DatasetSource parse_source(const string& value, const filesystem::path& base) {             // configdeki veri seti bilgilerini parçalar DataSource yapısına atar
     string fields[6];
     int field_count = 0;
     size_t start = 0;
@@ -82,8 +82,8 @@ AppConfig::AppConfig()
       validation_sources(nullptr), validation_source_count(0),
       test_sources(nullptr), test_source_count(0), validation_ratio(0.1F),
       test_ratio(0.1F),
-      model_path("handwriting_shared_heads_sigmoid.model"),
-      history_path("handwriting_shared_heads_sigmoid_history.csv") {}
+      model_path("handwriting_digit.model"),
+      history_path("handwriting_digit_history.csv") {}
 
 AppConfig::~AppConfig() {
     delete[] training_sources;
@@ -162,9 +162,6 @@ AppConfig* load_config(const string& path) {
             }
             else if (key == "output_classes") {
                 a.output_classes = stoi(value);
-            }
-            else if (key == "separate_output_heads") {
-                a.separate_output_heads = value == "1" || value == "true" || value == "yes";
             }
             else if (key == "epochs") {
                 t.epochs = stoi(value);

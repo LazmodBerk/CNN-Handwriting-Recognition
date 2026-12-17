@@ -39,7 +39,7 @@ public:
     float backward(int target_class);
     float loss_for_target(int target_class) const;
     void zero_grad();
-    void step(float learning_rate, int target_class);
+    void step(float learning_rate);
     void copy_parameters_from(const CNN& other);
     Prediction* predict(const float* input);
 
@@ -47,8 +47,7 @@ public:
     // Legacy API name: independent sigmoid scores, not normalized probabilities.
     const float* probabilities() const { return probabilities_; }
     int probability_count() const { return architecture_.output_classes; }
-    bool has_separate_output_heads() const { return architecture_.separate_output_heads; }
-    int predicted_class_for_target(int target_class) const;
+    int predicted_class() const;
     ConvolutionLayer* convolution(int index);
     const float* feature_maps(int index) const;
     TensorShape feature_map_shape(int index) const;
@@ -70,10 +69,8 @@ private:
     TensorShape conv_shapes_[3];
     TensorShape pool_shapes_[2];
     float* probabilities_;
-    int shared_fully_connected_count_;
 
-    void target_range(int target_class, int& begin, int& end) const;
-    int target_head_index(int target_class) const;
+    void check_target(int target_class) const;
     void backward_feature_layers(float* gradient);
     void validate_architecture() const;
 };

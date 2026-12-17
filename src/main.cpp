@@ -105,7 +105,7 @@ int train_command(const string& config_path) {
                                  config->training, report_count, print_epoch);
         model->save(config->model_path, class_names,
                     config->architecture.output_classes,
-                    "28x28 grayscale [0,1]; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
+                    "28x28 grayscale [0,1]; bagimsiz CNN+FCN; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
         save_training_history(config->history_path, reports, report_count);
         cout << "Model kaydedildi: " << config->model_path << '\n';
         cout << "Egitim gecmisi kaydedildi: " << config->history_path << '\n';
@@ -203,7 +203,7 @@ int feature_command(const string& model_path, const string& config_path,
         }
         model->forward(test->image(sample_index));
         const int predicted_class =
-            model->predicted_class_for_target(test->label(sample_index));
+            model->predicted_class();
         FeatureMapExporter::export_all(*model, output_directory, "sample_" +
                                        to_string(sample_index));
         cout << "Gercek sinif: " << class_names[test->label(sample_index)]
@@ -223,10 +223,10 @@ void usage() {
     cout << "Kullanim:\n"
               << "  handwriting_cnn train <config.ini>\n"
               << "  handwriting_cnn test <model.bin> <config.ini>\n"
-              << "  handwriting_cnn train-all\n"
+              << "  handwriting_cnn train-all   (rakam CNN+FCN, sonra harf CNN+FCN)\n"
               << "  handwriting_cnn test-all\n"
               << "  handwriting_cnn features <model.bin> <config.ini> <sample> <klasor>\n"
-              << "  handwriting_cnn gui [model.bin]\n";
+              << "  handwriting_cnn gui [rakam_model [harf_model]]\n";
 }
 
 }  // namespace
@@ -234,7 +234,7 @@ void usage() {
 int main(int argc, char** argv) {
     try {
         if (argc < 2) {
-            return run_drawing_ui("");
+            return run_drawing_ui("", "");
         }
         const string command = argv[1];
         if (command == "train" && argc == 3) {
@@ -244,18 +244,27 @@ int main(int argc, char** argv) {
             return test_command(argv[2], argv[3]);
         }
         if (command == "train-all" && argc == 2) {
-            return train_command("config/mnist_emnist_shared_heads.ini");
+            cout << "=== Rakam agi ===\n";
+            const int digit_status = train_command("config/digit.ini");
+            cout << "=== Harf agi ===\n";
+            const int letter_status = train_command("config/letter.ini");
+            return digit_status == EXIT_SUCCESS ? letter_status : digit_status;
         }
         if (command == "test-all" && argc == 2) {
-            return test_command("handwriting_shared_heads_sigmoid.model",
-                                "config/mnist_emnist_shared_heads.ini");
+            cout << "=== Rakam agi ===\n";
+            const int digit_status = test_command("handwriting_digit.model",
+                                                  "config/digit.ini");
+            cout << "=== Harf agi ===\n";
+            const int letter_status = test_command("handwriting_letter.model",
+                                                   "config/letter.ini");
+            return digit_status == EXIT_SUCCESS ? letter_status : digit_status;
         }
         if (command == "features" && argc == 6) {
             return feature_command(argv[2], argv[3],
                                    static_cast<size_t>(stoull(argv[4])), argv[5]);
         }
         if (command == "gui") {
-            return run_drawing_ui(argc >= 3 ? argv[2] : "");
+            return run_drawing_ui(argc >= 3 ? argv[2] : "", argc >= 4 ? argv[3] : "");
         }
         usage();
         return EXIT_FAILURE;

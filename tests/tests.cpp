@@ -278,36 +278,36 @@ void test_architectures() {
           default_model.convolution(1)->output_height() == 14 &&
           default_model.convolution(2)->output_height() == 7 &&
           default_model.fully_connected(0)->input_size() == 3136 &&
-          default_model.architecture().output_classes == 36 &&
-          default_model.fully_connected(default_model.fully_connected_count() - 1)->output_size() == 36,
-          "Varsayilan 28x28 katman boyutlari, 3136 flatten ve 36 sinif");
+          default_model.architecture().output_classes == 10 &&
+          default_model.fully_connected(default_model.fully_connected_count() - 1)->output_size() == 10,
+          "Varsayilan 28x28 katman boyutlari, 3136 flatten ve 10 sinif");
     delete[] default_input;
 
-    Architecture multi_head = tiny_architecture(2);
-    multi_head.output_classes = 36;
-    multi_head.separate_output_heads = true;
-    CNN shared_model(multi_head, 14U);
-    probabilities = shared_model.forward(input);
-    // Sifir agirlik ve bias: her sigmoid cikisi 0.5; normalize edilmez.
-    for (int h = 1; h <= 2; h++) {
-        FullyConnectedLayer* head = shared_model.fully_connected(h);
-        for (int i = 0; i < head->weight_count(); i++) head->weights()[i] = 0.0F;
-        for (int i = 0; i < head->output_size(); i++) head->biases()[i] = 0.0F;
+    // Rakam (10) ve harf (26) agi birbirinden bagimsiz, kendi FC katmanlarina sahiptir.
+    Architecture digit_architecture = tiny_architecture(2);
+    digit_architecture.output_classes = 10;
+    Architecture letter_architecture = tiny_architecture(2);
+    letter_architecture.output_classes = 26;
+    CNN digit_model(digit_architecture, 14U);
+    CNN letter_model(letter_architecture, 15U);
+    digit_model.forward(input);
+    letter_model.forward(input);
+    check(digit_model.fully_connected_count() == 2 && letter_model.fully_connected_count() == 2 &&
+          digit_model.fully_connected(1)->output_size() == 10 &&
+          letter_model.fully_connected(1)->output_size() == 26 &&
+          digit_model.probability_count() == 10 && letter_model.probability_count() == 26,
+          "Rakam (10) ve harf (26) icin ayri CNN+FCN aglari");
+    for (int i = 0; i < 2; i++) {
+        FullyConnectedLayer* fc = letter_model.fully_connected(i);
+        for (int j = 0; j < fc->weight_count(); j++) fc->weights()[j] = 0.0F;
+        for (int j = 0; j < fc->output_size(); j++) fc->biases()[j] = 0.0F;
     }
-    probabilities = shared_model.forward(input);
-    bool all_half = true;
-    for (int i = 0; i < 36; i++) all_half = all_half && close(probabilities[i], 0.5F);
-    check(shared_model.fully_connected_count() == 3 && all_half,
-          "Ortak govde + iki bagimsiz sigmoid cikis basligi");
-    check(close(shared_model.loss_for_target(3), 1.25F) &&
-          close(shared_model.loss_for_target(12), 3.25F),
-          "Yarim kare hata sadece ilgili 10 veya 26 cikisi toplar");
-    shared_model.zero_grad();
-    const float digit_loss = shared_model.backward(3);
-    shared_model.forward(input);
-    const float letter_loss = shared_model.backward(12);
-    check(close(digit_loss, 1.25F) && close(letter_loss, 3.25F),
-          "Rakam ve harf basliklari ayri backward");
+    letter_model.forward(input);
+    // Sifir agirlik ve bias: 26 cikisin her biri 0.5, yani 26 * 0.5 * 0.25 = 3.25.
+    check(close(letter_model.loss_for_target(12), 3.25F),
+          "Harf agi yarim kare hata 26 cikisin tamamini toplar");
+    letter_model.zero_grad();
+    check(close(letter_model.backward(12), 3.25F), "Harf agi backward");
 }
 
 void test_model_io() {
@@ -350,29 +350,43 @@ void test_model_io() {
     check(rejected, "Eski softmax model dosyasi reddedilir");
     filesystem::remove(path);
 
-    Architecture heads = tiny_architecture(2);
-    heads.output_classes = 36;
-    heads.separate_output_heads = true;
-    CNN head_model(heads, 43U);
-    string head_names[36];
-    for (int i = 0; i < 36; ++i) head_names[i] = to_string(i);
-    const filesystem::path head_path =
-        filesystem::temp_directory_path() / "handwriting_heads_test.model";
-    const float* before_heads = head_model.forward(input);
-    head_model.save(head_path.string(), head_names, 36, "shared heads");
+    Architecture letters = tiny_architecture(2);
+    letters.output_classes = 26;
+    CNN letter_model(letters, 43U);
+    string letter_names[26];
+    for (int i = 0; i < 26; ++i) letter_names[i] = string(1, static_cast<char>('A' + i));
+    const filesystem::path letter_path =
+        filesystem::temp_directory_path() / "handwriting_letter_test.model";
+    const float* before_letters = letter_model.forward(input);
+    letter_model.save(letter_path.string(), letter_names, 26, "letter network");
     loaded_names = nullptr;
     loaded_count = 0;
-    CNN* loaded_heads = CNN::load(head_path.string(), loaded_names,
-                                  loaded_count, preprocessing);
-    const float* loaded_probabilities = loaded_heads->forward(input);
-    bool same_heads = true;
-    for (int i = 0; i < 36; i++)
-        same_heads = same_heads && close(before_heads[i], loaded_probabilities[i], 1.0e-6F);
-    check(loaded_heads->has_separate_output_heads() && loaded_count == 36 && same_heads,
-          "Iki baslikli model kaydet/yukle round-trip");
-    delete loaded_heads;
+    CNN* loaded_letters = CNN::load(letter_path.string(), loaded_names,
+                                    loaded_count, preprocessing);
+    const float* loaded_scores = loaded_letters->forward(input);
+    bool same_letters = true;
+    for (int i = 0; i < 26; i++)
+        same_letters = same_letters && close(before_letters[i], loaded_scores[i], 1.0e-6F);
+    check(loaded_count == 26 && loaded_names[25] == "Z" && same_letters,
+          "Harf agi kaydet/yukle round-trip");
+    delete loaded_letters;
     delete[] loaded_names;
-    filesystem::remove(head_path);
+    filesystem::remove(letter_path);
+
+    {
+        ofstream legacy(letter_path, ios::binary);
+        legacy.write("HWCNN03", 8);
+    }
+    rejected = false;
+    try {
+        CNN* old = CNN::load(letter_path.string(), loaded_names, loaded_count, preprocessing);
+        delete old;
+        delete[] loaded_names;
+    } catch (const runtime_error&) {
+        rejected = true;
+    }
+    check(rejected, "Eski ortak govdeli model dosyasi reddedilir");
+    filesystem::remove(letter_path);
 }
 
 void test_preprocessing() {
@@ -496,13 +510,12 @@ void test_training_loop() {
 
 void test_single_sample_sgd() {
     Architecture architecture = tiny_architecture(2);
-    architecture.output_classes = 36;
-    architecture.separate_output_heads = true;
+    architecture.output_classes = 26;
     CNN model(architecture, 93U);
     CNN reference(architecture, 93U);
-    Dataset training(8, 8, 36);
-    Dataset ordered(8, 8, 36);
-    Dataset validation(8, 8, 36);
+    Dataset training(8, 8, 26);
+    Dataset ordered(8, 8, 26);
+    Dataset validation(8, 8, 26);
     float image[64]{};
     image[10] = 1.0F;
     training.append(image, 3);
@@ -519,25 +532,13 @@ void test_single_sample_sgd() {
     options.cpu_threads = 2;
     options.learning_rate = 0.005F;
     ordered.shuffle(options.shuffle_seed);
-    bool inactive_head_unchanged = true;
     for (size_t sample = 0; sample < ordered.size(); sample++) {
         const int truth = ordered.label(sample);
-        FullyConnectedLayer* inactive = reference.fully_connected(truth < 10 ? 2 : 1);
-        float* before = new float[inactive->weight_count()];
-        float* before_bias = new float[inactive->output_size()];
-        memcpy(before, inactive->weights(), sizeof(float) * inactive->weight_count());
-        memcpy(before_bias, inactive->biases(), sizeof(float) * inactive->output_size());
         reference.zero_grad();
         reference.forward(ordered.image(sample));
         reference.backward(truth);
-        reference.step(options.learning_rate, truth);
-        inactive_head_unchanged = inactive_head_unchanged &&
-            memcmp(before, inactive->weights(), sizeof(float) * inactive->weight_count()) == 0 &&
-            memcmp(before_bias, inactive->biases(), sizeof(float) * inactive->output_size()) == 0;
-        delete[] before;
-        delete[] before_bias;
+        reference.step(options.learning_rate);
     }
-    check(inactive_head_unchanged, "SGD yalnizca ilgili cikis basligini gunceller");
 
     int report_count = 0;
     EpochReport* reports = Trainer::train(model, training, &validation, options, report_count);
@@ -650,21 +651,6 @@ void test_cuda_training_loop() {
           "CUDA forward/backward/SGD egitim dongusu");
     delete[] reports;
 
-    Architecture multi_head = tiny_architecture(2);
-    multi_head.output_classes = 36;
-    multi_head.separate_output_heads = true;
-    CNN multi_head_model(multi_head, 92U);
-    Dataset multi_head_dataset(8, 8, 36);
-    memset(sample, 0, sizeof(sample));
-    sample[10] = 1.0F;
-    multi_head_dataset.append(sample, 3);
-    memset(sample, 0, sizeof(sample));
-    sample[35] = 1.0F;
-    multi_head_dataset.append(sample, 12);
-    reports = CudaTrainer::train(
-        multi_head_model, multi_head_dataset, nullptr, options, report_count);
-    check(report_count == 1 && isfinite(reports[0].training_loss),
-          "CUDA ortak govde + ayri rakam/harf basliklari");
     delete[] reports;
 }
 #endif

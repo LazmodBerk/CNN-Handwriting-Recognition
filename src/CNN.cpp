@@ -15,6 +15,7 @@ namespace {
 const char kModelMagicV1[8] = {'H', 'W', 'C', 'N', 'N', '0', '1', '\0'};
 const char kModelMagicV2[8] = {'H', 'W', 'C', 'N', 'N', '0', '2', '\0'};
 const char kModelMagicV3[8] = {'H', 'W', 'C', 'N', 'N', '0', '3', '\0'};
+const char kModelMagicV4[8] = {'H', 'W', 'C', 'N', 'N', '0', '4', '\0'};
 
 void write_int(ostream& stream, int value) {
     stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -75,7 +76,7 @@ Prediction::~Prediction() { delete[] probabilities; }
 CNN::CNN(const Architecture& architecture, uint32_t seed)
     : architecture_(architecture), convolutions_(nullptr), relus_(nullptr), pools_(nullptr),
       fully_connected_layers_(nullptr), fully_connected_count_(0),
-      probabilities_(nullptr), shared_fully_connected_count_(0) {
+      probabilities_(nullptr) {
     validate_architecture();
     mt19937 generator(seed);
 
@@ -125,9 +126,7 @@ CNN::CNN(const Architecture& architecture, uint32_t seed)
         conv_shapes_[2] = convolution_shape(pool_shapes_[1], architecture_.conv3_filters,
             architecture_.kernel_size, architecture_.conv_stride, architecture_.conv_padding);
 
-        shared_fully_connected_count_ = architecture_.fully_connected_layer_count - 1;
-        fully_connected_count_ = architecture_.fully_connected_layer_count +
-                                 (architecture_.separate_output_heads ? 1 : 0);
+        fully_connected_count_ = architecture_.fully_connected_layer_count;
         fully_connected_layers_ = new FullyConnectedLayer*[fully_connected_count_];
         for (int i = 0; i < fully_connected_count_; i++) {
             fully_connected_layers_[i] = nullptr;
@@ -135,18 +134,7 @@ CNN::CNN(const Architecture& architecture, uint32_t seed)
         const int flattened = conv_shapes_[2].elements();
         fully_connected_layers_[0] = new FullyConnectedLayer(
             flattened, architecture_.fc1_neurons, true, generator);
-        if (architecture_.separate_output_heads) {
-            if (architecture_.fully_connected_layer_count == 3) {
-                fully_connected_layers_[1] = new FullyConnectedLayer(
-                    architecture_.fc1_neurons, architecture_.fc2_neurons, true, generator);
-            }
-            const int head_input = architecture_.fully_connected_layer_count == 2
-                ? architecture_.fc1_neurons : architecture_.fc2_neurons;
-            fully_connected_layers_[shared_fully_connected_count_] =
-                new FullyConnectedLayer(head_input, 10, true, generator);
-            fully_connected_layers_[shared_fully_connected_count_ + 1] =
-                new FullyConnectedLayer(head_input, 26, true, generator);
-        } else if (fully_connected_count_ == 2) {
+        if (fully_connected_count_ == 2) {
             fully_connected_layers_[1] = new FullyConnectedLayer(
                 architecture_.fc1_neurons, architecture_.output_classes, true, generator);
         } else {
@@ -230,9 +218,6 @@ void CNN::validate_architecture() const {
     if (architecture_.fully_connected_layer_count == 3 && architecture_.fc2_neurons <= 0) {
         throw invalid_argument("3 FC mimarisi icin FC2 noron sayisi gerekli");
     }
-    if (architecture_.separate_output_heads && architecture_.output_classes != 36) {
-        throw invalid_argument("Ayri rakam/harf basliklari 10+26=36 sinif gerektirir");
-    }
 }
 
 const float* CNN::forward(const float* input) {
@@ -251,18 +236,6 @@ const float* CNN::forward(const float* input) {
         activation, pool_shapes_[1].height, pool_shapes_[1].width);
     activation = relus_[2]->forward(activation, convolutions_[2]->output_count());
 
-    if (architecture_.separate_output_heads) {
-        for (int i = 0; i < shared_fully_connected_count_; i++) {
-            activation = fully_connected_layers_[i]->forward(activation);
-        }
-        const float* digit_scores =
-            fully_connected_layers_[shared_fully_connected_count_]->forward(activation);
-        memcpy(probabilities_, digit_scores, sizeof(float) * 10);
-        const float* letter_scores =
-            fully_connected_layers_[shared_fully_connected_count_ + 1]->forward(activation);
-        memcpy(probabilities_ + 10, letter_scores, sizeof(float) * 26);
-        return probabilities_;
-    }
     for (int i = 0; i < fully_connected_count_; i++) {
         activation = fully_connected_layers_[i]->forward(activation);
     }
@@ -270,37 +243,17 @@ const float* CNN::forward(const float* input) {
     return probabilities_;
 }
 
-// Rakamlar [0,10), harfler [10,36). Tek baslikta tum siniflar kullanilir.
-void CNN::target_range(int target_class, int& begin, int& end) const {
+void CNN::check_target(int target_class) const {
     if (target_class < 0 || target_class >= architecture_.output_classes) {
         throw out_of_range("Hedef sinif model araligi disinda");
     }
-    begin = 0;
-    end = architecture_.output_classes;
-    if (architecture_.separate_output_heads) {
-        if (target_class < 10) {
-            end = 10;
-        } else {
-            begin = 10;
-            end = 36;
-        }
-    }
 }
 
-// Ortak FC katmanlarindan sonra gelen aktif cikis katmani.
-int CNN::target_head_index(int target_class) const {
-    if (architecture_.separate_output_heads && target_class >= 10) {
-        return shared_fully_connected_count_ + 1;
-    }
-    return shared_fully_connected_count_;
-}
-
-// Ders notu: E = 0.5 * sum((o - d)^2), yalniz ilgili cikis basligi.
+// Ders notu: E = 0.5 * sum((o - d)^2), tum cikislar uzerinden.
 float CNN::loss_for_target(int target_class) const {
-    int begin, end;
-    target_range(target_class, begin, end);
+    check_target(target_class);
     float loss = 0.0F;
-    for (int i = begin; i < end; i++) {
+    for (int i = 0; i < architecture_.output_classes; i++) {
         const float desired = i == target_class ? 1.0F : 0.0F;
         const float error = probabilities_[i] - desired;
         loss += 0.5F * error * error;
@@ -310,25 +263,19 @@ float CNN::loss_for_target(int target_class) const {
 
 float CNN::backward(int target_class) {
     const float loss = loss_for_target(target_class);
-    int begin, end;
-    target_range(target_class, begin, end);
-    const int count = end - begin;
-    const int local_target = target_class - begin;
+    const int count = architecture_.output_classes;
 
     // dE/do = o - d. Hedef sinifin d degeri 1, digerleri 0.
     float* output_gradient = new float[count];
-    memcpy(output_gradient, probabilities_ + begin, sizeof(float) * count);
-    output_gradient[local_target] -= 1.0F;
+    memcpy(output_gradient, probabilities_, sizeof(float) * count);
+    output_gradient[target_class] -= 1.0F;
 
     // FC backward sigmoid turevini bir kez uygular.
-    const int head_index = target_head_index(target_class);
-    float* gradient = fully_connected_layers_[head_index]->backward(output_gradient);
-    delete[] output_gradient;
-
-    // Aktif basliktan ortak FC'lere, sonra ozellik katmanlarina don.
-    for (int i = shared_fully_connected_count_ - 1; i >= 0; --i) {
+    float* gradient = output_gradient;
+    for (int i = fully_connected_count_ - 1; i >= 0; --i) {
         gradient = fully_connected_layers_[i]->backward(gradient);
     }
+    delete[] output_gradient;
     backward_feature_layers(gradient);
     return loss;
 }
@@ -354,25 +301,18 @@ void CNN::zero_grad() {
     }
 }
 
-void CNN::step(float learning_rate, int target_class) {
-    if (target_class < 0 || target_class >= architecture_.output_classes) {
-        throw out_of_range("Hedef sinif model araligi disinda");
-    }
+void CNN::step(float learning_rate) {
     for (int i = 0; i < 3; i++) {
         convolutions_[i]->step(learning_rate);
     }
-    // Ortak FC'ler ve yalnizca hedefin ait oldugu cikis basligi guncellenir.
-    for (int i = 0; i < shared_fully_connected_count_; i++) {
+    for (int i = 0; i < fully_connected_count_; i++) {
         fully_connected_layers_[i]->step(learning_rate);
     }
-    const int head_index = target_head_index(target_class);
-    fully_connected_layers_[head_index]->step(learning_rate);
 }
 
 void CNN::copy_parameters_from(const CNN& other) {
     if (fully_connected_count_ != other.fully_connected_count_ ||
-        architecture_.output_classes != other.architecture_.output_classes ||
-        architecture_.separate_output_heads != other.architecture_.separate_output_heads) {
+        architecture_.output_classes != other.architecture_.output_classes) {
         throw invalid_argument("CNN mimarileri parametre kopyasi icin uyusmuyor");
     }
     for (int i = 0; i < 3; i++) {
@@ -383,11 +323,9 @@ void CNN::copy_parameters_from(const CNN& other) {
     }
 }
 
-int CNN::predicted_class_for_target(int target_class) const {
-    int begin, end;
-    target_range(target_class, begin, end);
-    int prediction = begin;
-    for (int c = begin + 1; c < end; c++) {
+int CNN::predicted_class() const {
+    int prediction = 0;
+    for (int c = 1; c < architecture_.output_classes; c++) {
         if (probabilities_[c] > probabilities_[prediction]) {
             prediction = c;
         }
@@ -448,17 +386,16 @@ void CNN::save(const string& path, const string* class_names,
     if (!stream) {
         throw runtime_error("Model dosyasi olusturulamadi: " + path);
     }
-    stream.write(kModelMagicV3, sizeof(kModelMagicV3));
+    stream.write(kModelMagicV4, sizeof(kModelMagicV4));
     const int values[] = {
         architecture_.input_channels, architecture_.input_height, architecture_.input_width,
         architecture_.conv1_filters, architecture_.conv2_filters, architecture_.conv3_filters,
         architecture_.kernel_size, architecture_.conv_stride, architecture_.conv_padding,
         architecture_.pool_size, architecture_.pool_stride,
         architecture_.fully_connected_layer_count, architecture_.fc1_neurons,
-        architecture_.fc2_neurons, architecture_.output_classes,
-        architecture_.separate_output_heads ? 1 : 0
+        architecture_.fc2_neurons, architecture_.output_classes
     };
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 15; i++) {
         write_int(stream, values[i]);
     }
     write_string(stream, preprocessing);
@@ -489,10 +426,14 @@ CNN* CNN::load(const string& path, string*& class_names,
     stream.read(magic, sizeof(magic));
     const bool version1 = memcmp(magic, kModelMagicV1, sizeof(magic)) == 0;
     const bool version2 = memcmp(magic, kModelMagicV2, sizeof(magic)) == 0;
+    const bool version3 = memcmp(magic, kModelMagicV3, sizeof(magic)) == 0;
     if (version1 || version2) {
         throw runtime_error("Eski Softmax modeli; Sigmoid modeli yeniden egitilmelidir");
     }
-    if (memcmp(magic, kModelMagicV3, sizeof(magic)) != 0) {
+    if (version3) {
+        throw runtime_error("Eski ortak govdeli model; rakam ve harf aglari ayri egitilmelidir");
+    }
+    if (memcmp(magic, kModelMagicV4, sizeof(magic)) != 0) {
         throw runtime_error("Taninmayan model dosyasi");
     }
     Architecture architecture;
@@ -507,7 +448,6 @@ CNN* CNN::load(const string& path, string*& class_names,
     for (int i = 0; i < 15; i++) {
         *fields[i] = read_int(stream);
     }
-    architecture.separate_output_heads = read_int(stream) != 0;
     preprocessing = read_string(stream);
     class_name_count = read_int(stream);
     if (class_name_count != architecture.output_classes) {

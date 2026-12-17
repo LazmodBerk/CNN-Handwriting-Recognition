@@ -98,7 +98,7 @@ string describe_split(const AppConfig& config, const Dataset& training,
                       const Dataset& validation, const Dataset& test) {
     ostringstream split;
     split << "Train=" << training.size() << " | Validation=" << validation.size()
-          << " | Test=" << test.size() << " | Eğitim: tek CNN | Validation CPU thread="
+          << " | Test=" << test.size() << " | Eğitim: bağımsız CNN+FCN | Validation CPU thread="
           << (config.training.cpu_threads == 0
                   ? static_cast<int>(thread::hardware_concurrency())
                   : config.training.cpu_threads);
@@ -133,16 +133,12 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
     const string separator(header.size(), '-');
     ostringstream overview;
     overview << header << '\n' << separator << '\n';
-    uint64_t total = 0, correct = 0, digits = 0, goodDigits = 0, letters = 0, goodLetters = 0;
+    uint64_t total = 0, correct = 0;
     for (int c = 0; c < classes; ++c) {
         uint64_t n = 0;
         for (int p = 0; p < classes; ++p) n += metrics->confusion_matrix[size_t(c)*classes+p];
         const uint64_t ok = metrics->confusion_matrix[size_t(c)*classes+c];
         total += n; correct += ok;
-        if (classes == 36) {
-            if (c < 10) { digits += n; goodDigits += ok; }
-            else { letters += n; goodLetters += ok; }
-        }
         const double err = n ? 100.0 * (n-ok)/n : -1.0;
         [labels addObject:ns_string(names[c])];
         [errors addObject:@(err)];
@@ -171,17 +167,13 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
         for (size_t i = 0; i < test.size() && shown < 5; ++i) {
             if (test.label(i) != c) continue;
             const float* scores = model.forward(test.image(i));
-            const int p = model.predicted_class_for_target(c);
+            const int p = model.predicted_class();
             detail << "\nOrnek #" << (i+1) << " | Gercek: " << names[c] << " | Tahmin: "
                    << names[p] << (p == c ? " | DOGRU" : " | YANLIS")
                    << " | Loss: " << setprecision(6) << model.loss_for_target(c) << '\n';
-            int begin = 0, end = classes;
-            if (model.has_separate_output_heads() && classes == 36) {
-                begin = c < 10 ? 0 : 10; end = c < 10 ? 10 : 36;
-            }
-            for (int k = begin; k < end; ++k)
+            for (int k = 0; k < classes; ++k)
                 detail << names[k] << ':' << setprecision(4) << scores[k]
-                       << ((k-begin+1)%6 == 0 ? "\n" : "  ");
+                       << ((k+1)%6 == 0 ? "\n" : "  ");
             detail << '\n';
             ++shown;
         }
@@ -192,17 +184,9 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
             << " | Yanlis: " << (total-correct) << " | Dogruluk: " << metrics->accuracy
             << "% | Hata: " << (100.0-metrics->accuracy) << "%\n"
             << "Ortalama test loss (yarim kare hata): " << setprecision(6) << metrics->loss;
-    if (classes == 36) {
-        summary << setprecision(2) << "\nRakam: ";
-        if (digits) summary << 100.0*goodDigits/digits << "% (" << goodDigits << '/' << digits << ')';
-        else summary << "N/A";
-        summary << " | Harf: ";
-        if (letters) summary << 100.0*goodLetters/letters << "% (" << goodLetters << '/' << letters << ')';
-        else summary << "N/A";
-    }
-    summary << "\n" << (model.has_separate_output_heads()
-        ? "Degerlendirme: gercek etiketin ait oldugu cikis basligi (rakam/harf modu biliniyor)."
-        : "Degerlendirme: tum siniflar arasinda argmax.");
+    summary << "\nAg: " << (classes == 10 ? "Rakam CNN+FCN (10 cikis)"
+                              : classes == 26 ? "Harf CNN+FCN (26 cikis)" : "CNN+FCN")
+            << ". Degerlendirme: bu agin tum cikislari arasinda argmax.";
     overview << "\nSigmoid skorlari bagimsizdir, toplamlari 1 olmak zorunda degildir.\n";
     NSMutableArray<NSDictionary*>* groups = [NSMutableArray array];
     const auto addGroup = [&](NSString* title, NSUInteger start, NSUInteger length,
@@ -227,13 +211,8 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
         [groups addObject:@{@"title":title, @"labels":[labels subarrayWithRange:range],
                             @"errors":[errors subarrayWithRange:range], @"table":table}];
     };
-    if (classes == 36) {
-        addGroup(@"Rakamlar", 0, 10, digits, goodDigits);
-        addGroup(@"Harfler", 10, 26, letters, goodLetters);
-    } else {
-        addGroup(classes == 10 ? @"Rakamlar" : (classes == 26 ? @"Harfler" : @"Sınıflar"),
-                 0, static_cast<NSUInteger>(classes), total, correct);
-    }
+    addGroup(classes == 10 ? @"Rakamlar" : (classes == 26 ? @"Harfler" : @"Sınıflar"),
+             0, static_cast<NSUInteger>(classes), total, correct);
     return @{@"summary":ns_string(summary.str()), @"labels":labels, @"errors":errors,
              @"overall":ns_string(overview.str()), @"details":details, @"groups":groups};
 }
@@ -241,7 +220,7 @@ NSDictionary* make_test_report(CNN& model, const string* names, const Dataset& t
 NSDictionary* save_and_test(const AppConfig& config, CNN& model, const string* names,
                             const EpochReport* reports, int report_count, const Dataset& test) {
     model.save(config.model_path, names, config.architecture.output_classes,
-        "28x28 grayscale [0,1]; CPU shared trunk multi-head; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
+        "28x28 grayscale [0,1]; CPU bagimsiz CNN+FCN; EMNIST transpose v2; mouse crop/aspect/center-of-mass");
     save_training_history(config.history_path, reports, report_count);
     return make_test_report(model, names, test);
 }
@@ -583,7 +562,7 @@ using handwriting::kCanvasPixels;
                     backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
     if (self) {
-        window.title = @"Convolution Katmanı Çıktıları — Ortak Feature Extractor";
+        window.title = @"Convolution Katmanı Çıktıları — Seçili Ağın Feature Extractor'ı";
         NSView* content = window.contentView;
         NSArray<NSString*>* titles = @[@"CONV1 + RELU", @"CONV2 + RELU", @"CONV3 + RELU"];
         for (int i = 0; i < 3; i++) {
@@ -628,6 +607,7 @@ struct MacTrainingContext {
 @interface MacController : NSObject <NSApplicationDelegate>
 // "gui <model>" ile verilen model; bos ise varsayilan model kullanilir.
 @property(nonatomic, copy) NSString* initialModelPath;
+@property(nonatomic, copy) NSString* initialLetterModelPath;
 - (void)receiveEpoch:(const handwriting::EpochReport&)report total:(int)total;
 - (void)loadHistoryForModelPath:(NSString*)modelPath;
 - (void)finishTraining:(NSString*)modelPath result:(NSDictionary*)report;
@@ -658,9 +638,12 @@ struct MacTrainingContext {
     DrawingCanvasView* _canvas;
     LossGraphView* _lossGraph;
     FeatureMapWindowController* _featureWindow;
-    handwriting::CNN* _model;
-    string* _classNames;
-    int _classCount;
+    // Indeks 0: rakam agi, indeks 1: harf agi. Her ag kendi model/config yoluna sahiptir.
+    handwriting::CNN* _models[2];
+    string* _classNames[2];
+    int _classCount[2];
+    NSString* _configPaths[2];
+    NSString* _modelPaths[2];
     string _preprocessing;
     atomic<bool> _cancelRequested;
 }
@@ -668,18 +651,27 @@ struct MacTrainingContext {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _model = nullptr;
-        _classNames = nullptr;
-        _classCount = 0;
+        for (int i = 0; i < 2; i++) {
+            _models[i] = nullptr;
+            _classNames[i] = nullptr;
+            _classCount[i] = 0;
+        }
+        _configPaths[0] = handwriting::ns_string(handwriting::project_file("config/digit.ini"));
+        _configPaths[1] = handwriting::ns_string(handwriting::project_file("config/letter.ini"));
+        _modelPaths[0] = handwriting::ns_string(handwriting::project_file("handwriting_digit.model"));
+        _modelPaths[1] = handwriting::ns_string(handwriting::project_file("handwriting_letter.model"));
         _cancelRequested.store(false);
         _featureWindow = [[FeatureMapWindowController alloc] init];
     }
     return self;
 }
 - (void)dealloc {
-    delete _model;
-    delete[] _classNames;
+    for (int i = 0; i < 2; i++) {
+        delete _models[i];
+        delete[] _classNames[i];
+    }
 }
+- (int)mode { return _modePopup.indexOfSelectedItem == 1 ? 1 : 0; }
 - (NSTextField*)label:(NSString*)text frame:(NSRect)frame {
     NSTextField* label = [NSTextField labelWithString:text];
     label.frame = frame;
@@ -702,16 +694,14 @@ struct MacTrainingContext {
 
     [content addSubview:[self label:@"Config:" frame:NSMakeRect(20, 776, 60, 24)]];
     _configField = [[NSTextField alloc] initWithFrame:NSMakeRect(82, 772, 875, 28)];
-    _configField.stringValue = handwriting::ns_string(handwriting::project_file(
-        "config/mnist_emnist_shared_heads.ini"));
+    _configField.stringValue = _configPaths[0];
     [content addSubview:_configField];
     [content addSubview:[self button:@"Seç…" frame:NSMakeRect(970, 771, 90, 30)
                                 action:@selector(selectConfig:)]];
 
     [content addSubview:[self label:@"Model:" frame:NSMakeRect(20, 738, 60, 24)]];
     _modelField = [[NSTextField alloc] initWithFrame:NSMakeRect(82, 734, 875, 28)];
-    _modelField.stringValue = handwriting::ns_string(handwriting::project_file(
-        "handwriting_shared_heads_sigmoid.model"));
+    _modelField.stringValue = _modelPaths[0];
     [content addSubview:_modelField];
     [content addSubview:[self button:@"Yükle" frame:NSMakeRect(970, 733, 90, 30)
                                 action:@selector(loadModelAction:)]];
@@ -731,7 +721,9 @@ struct MacTrainingContext {
     [content addSubview:[self button:@"Tahmin Et" frame:NSMakeRect(455, 686, 115, 36)
                                 action:@selector(predict:)]];
     _modePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(580, 687, 210, 34)];
-    [_modePopup addItemsWithTitles:@[@"Rakam (0–9)", @"Harf (A–Z / a–z)"]];
+    [_modePopup addItemsWithTitles:@[@"Rakam ağı (0–9)", @"Harf ağı (A–Z / a–z)"]];
+    _modePopup.target = self;
+    _modePopup.action = @selector(modeChanged:);
     [content addSubview:_modePopup];
     _statusLabel = [self label:@"Durum: Hazır" frame:NSMakeRect(805, 690, 350, 25)];
     [content addSubview:_statusLabel];
@@ -767,12 +759,20 @@ struct MacTrainingContext {
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     // Komut satirinda model verildiyse, dosya bulunamasa da hatasi gosterilsin.
-    if (self.initialModelPath.length > 0) {
-        _modelField.stringValue = self.initialModelPath;
-        [self loadModelAction:nil];
-    } else if (filesystem::exists(_modelField.stringValue.UTF8String)) {
-        [self loadModelAction:nil];
+    NSString* explicitPaths[2] = {self.initialModelPath, self.initialLetterModelPath};
+    for (int i = 0; i < 2; i++) {
+        if (explicitPaths[i].length > 0) {
+            _modelPaths[i] = explicitPaths[i];
+        } else if (!filesystem::exists(_modelPaths[i].UTF8String)) {
+            continue;
+        }
+        NSString* error = nil;
+        if (![self loadModelAtPath:_modelPaths[i] mode:i error:&error]) {
+            [self appendLog:[(i == 0 ? @"Rakam modeli yüklenemedi: " : @"Harf modeli yüklenemedi: ")
+                stringByAppendingString:error ? error : @"Bilinmeyen hata"]];
+        }
     }
+    _modelField.stringValue = _modelPaths[0];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender { return YES; }
 - (void)appendLog:(NSString*)text {
@@ -790,6 +790,7 @@ struct MacTrainingContext {
     _trainButton.enabled = !busy;
     _stopButton.enabled = busy;
     _configField.enabled = !busy;
+    _modePopup.enabled = !busy;
     _testButton.enabled = !busy;
 }
 - (void)showTestReport:(NSDictionary*)report {
@@ -933,26 +934,47 @@ struct MacTrainingContext {
     });
 }
 
+// Alanlar secili agin yolunu gosterir; mod degisince onceki agin yollari saklanir.
+- (void)modeChanged:(id)sender {
+    const int mode = [self mode];
+    const int previous = 1 - mode;
+    _configPaths[previous] = _configField.stringValue;
+    _modelPaths[previous] = _modelField.stringValue;
+    _configField.stringValue = _configPaths[mode];
+    _modelField.stringValue = _modelPaths[mode];
+    [_lossGraph resetGraph];
+    if (_models[mode]) {
+        [self loadHistoryForModelPath:_modelPaths[mode]];
+    }
+    _statusLabel.stringValue = _models[mode] ? @"Durum: Model hazır" : @"Durum: Bu ağ için model yüklenmedi";
+}
 - (void)selectConfig:(id)sender {
     NSOpenPanel* panel = [NSOpenPanel openPanel];
     if ([panel runModal] == NSModalResponseOK) {
         _configField.stringValue = panel.URL.path;
     }
 }
-- (BOOL)loadModelAtPath:(NSString*)path error:(NSString**)errorText {
+- (BOOL)loadModelAtPath:(NSString*)path mode:(int)mode error:(NSString**)errorText {
     handwriting::CNN* replacement = nullptr;
     string* names = nullptr;
     int count = 0;
     string preprocessing;
     try {
         replacement = handwriting::CNN::load(path.UTF8String, names, count, preprocessing);
-        delete _model; delete[] _classNames;
-        _model = replacement; _classNames = names; _classCount = count;
+        if (count != (mode == 0 ? 10 : 26)) {
+            throw runtime_error(mode == 0 ? "Bu model 10 cikisli rakam agi degil"
+                                          : "Bu model 26 cikisli harf agi degil");
+        }
+        delete _models[mode]; delete[] _classNames[mode];
+        _models[mode] = replacement; _classNames[mode] = names; _classCount[mode] = count;
         _preprocessing = preprocessing;
-        _modelField.stringValue = path;
-        _statusLabel.stringValue = @"Durum: Model yüklendi";
+        _modelPaths[mode] = path;
+        if ([self mode] == mode) {
+            _modelField.stringValue = path;
+            _statusLabel.stringValue = @"Durum: Model yüklendi";
+            [self loadHistoryForModelPath:path];
+        }
         [self appendLog:[@"Model yüklendi: " stringByAppendingString:path]];
-        [self loadHistoryForModelPath:path];
         return YES;
     } catch (const exception& error) {
         delete replacement; delete[] names;
@@ -989,7 +1011,7 @@ struct MacTrainingContext {
 }
 - (void)loadModelAction:(id)sender {
     NSString* error = nil;
-    if (![self loadModelAtPath:_modelField.stringValue error:&error]) {
+    if (![self loadModelAtPath:_modelField.stringValue mode:[self mode] error:&error]) {
         _statusLabel.stringValue = [@"Model hatası: "
             stringByAppendingString:(error ? error : @"Bilinmeyen hata")];
     }
@@ -1006,6 +1028,7 @@ struct MacTrainingContext {
     _logView.string = @"";
     _progress.doubleValue = 0;
     _cancelRequested.store(false);
+    const int trainMode = [self mode];
     const string configPath = _configField.stringValue.UTF8String;
     __weak MacController* weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1023,6 +1046,11 @@ struct MacTrainingContext {
         handwriting::EpochReport* reports = nullptr;
         try {
             config = handwriting::load_config(configPath);
+            if (config->architecture.output_classes != (trainMode == 0 ? 10 : 26)) {
+                throw runtime_error(trainMode == 0
+                    ? "Rakam agi icin config output_classes=10 olmali"
+                    : "Harf agi icin config output_classes=26 olmali");
+            }
             if (config->training_source_count == 0) {
                 throw runtime_error("Config en az bir train_source icermeli");
             }
@@ -1082,7 +1110,7 @@ struct MacTrainingContext {
     _progress.doubleValue = 100;
     [self setBusy:NO];
     NSString* loadError = nil;
-    [self loadModelAtPath:modelPath error:&loadError];
+    [self loadModelAtPath:modelPath mode:[self mode] error:&loadError];
     _statusLabel.stringValue = @"Durum: Eğitim tamamlandı";
     [self showTestReport:report];
 }
@@ -1107,34 +1135,35 @@ struct MacTrainingContext {
         [self appendLog:text];
     });
 }
-// Son tahminin feature map'lerini kaydet ve pencerede goster.
+// Son tahminin feature map'lerini kaydet ve pencerede goster (secili agin katmanlari).
 - (void)showFeatureMaps {
-    const string directory = handwriting::project_file("feature_maps/shared");
-    handwriting::FeatureMapExporter::export_all(*_model, directory, "last_prediction");
+    const int mode = [self mode];
+    const string directory = handwriting::project_file(mode == 0 ? "feature_maps/digit" : "feature_maps/letter");
+    handwriting::FeatureMapExporter::export_all(*_models[mode], directory, "last_prediction");
     [_featureWindow showMapsFromDirectory:handwriting::ns_string(directory)];
     [self appendLog:[@"Feature map penceresi açıldı: "
                         stringByAppendingString:handwriting::ns_string(directory)]];
 }
 - (void)predict:(id)sender {
-    if (!_model) {
-        _predictionLabel.stringValue = @"Önce modeli eğitin veya yükleyin.";
+    const int mode = [self mode];
+    if (!_models[mode]) {
+        _predictionLabel.stringValue = mode == 0
+            ? @"Önce rakam ağını eğitin veya yükleyin."
+            : @"Önce harf ağını eğitin veya yükleyin.";
         return;
     }
     try {
         float* input = handwriting::preprocess_canvas(_canvas->pixels,
                                                        kCanvasPixels, kCanvasPixels);
-        const float* probabilities = _model->forward(input);
+        const float* probabilities = _models[mode]->forward(input);
         delete[] input;
-        const bool letters = _modePopup.indexOfSelectedItem == 1;
-        int begin = 0, end = _classCount;
-        if (_classCount == 36) { begin = letters ? 10 : 0; end = letters ? 36 : 10; }
-        else if (_classCount == 26) { begin = 0; end = 26; }
-        else if (_classCount == 10) { begin = 0; end = 10; }
+        const bool letters = mode == 1;
+        const int begin = 0, end = _classCount[mode];
 
         int top[3] = {-1, -1, -1};
         handwriting::find_top_three(probabilities, begin, end, top);
         _predictionLabel.stringValue = handwriting::format_predictions(
-            probabilities, begin, end, top, _classNames, letters);
+            probabilities, begin, end, top, _classNames[mode], letters);
 
         [self showFeatureMaps];
     } catch (const exception& error) {
@@ -1146,12 +1175,14 @@ struct MacTrainingContext {
 
 namespace handwriting {
 
-int run_drawing_ui(const string& initial_model_path) {
+int run_drawing_ui(const string& initial_digit_model_path,
+                   const string& initial_letter_model_path) {
     @autoreleasepool {
         NSApplication* app = [NSApplication sharedApplication];
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         MacController* controller = [[MacController alloc] init];
-        controller.initialModelPath = ns_string(initial_model_path);
+        controller.initialModelPath = ns_string(initial_digit_model_path);
+        controller.initialLetterModelPath = ns_string(initial_letter_model_path);
         app.delegate = controller;
         [app run];
     }

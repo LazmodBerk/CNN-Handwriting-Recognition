@@ -166,7 +166,7 @@ Metrics* evaluate_parallel(CNN& model, const Dataset& dataset,
                  sample < dataset.size(); sample += static_cast<size_t>(pool.size())) {
                 worker.forward(dataset.image(sample));
                 const int truth = dataset.label(sample);
-                const int prediction = worker.predicted_class_for_target(truth);
+                const int prediction = worker.predicted_class();
                 local.loss += worker.loss_for_target(truth);
                 if (prediction == truth) {
                     ++local.correct;
@@ -221,12 +221,12 @@ float train_sample(CNN& model, const Dataset& training, size_t sample,
     model.zero_grad();
     model.forward(training.image(sample));
     const int truth = training.label(sample);
-    const int prediction = model.predicted_class_for_target(truth);
+    const int prediction = model.predicted_class();
     if (prediction == truth) {
         ++correct;
     }
     const float loss = model.backward(truth);
-    model.step(learning_rate, truth);
+    model.step(learning_rate);
     return loss;
 }
 

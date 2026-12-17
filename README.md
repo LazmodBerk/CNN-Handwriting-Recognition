@@ -17,10 +17,15 @@ index = (channel * height + row) * width + column
 ```
 
 Her `new[]` tahsisinin sahibi ilgili sinif olup destructor'da `delete[]` edilir.
-Egitim tek CNN nesnesiyle ornek basina SGD uygular. Dogrulama ve test icin
+Rakam ve harf icin iki bagimsiz CNN+FCN nesnesi vardir; her biri kendi
+config, model ve history dosyasiyla ornek basina SGD ile egitilir. Dogrulama ve test icin
 bagimsiz model kopyalari kullanilir.
 
 ## Mimari
+
+Rakam ve harf icin birbirinden **tamamen bagimsiz iki ag** vardir; hicbir
+agirlik paylasilmaz. Her ag asagidaki yapidadir (filtre/noron sayilari ilgili
+config dosyasindan ayri ayri ayarlanir):
 
 - Conv(16, 3x3, pad 1) + ReLU
 - MaxPool(2x2)
@@ -28,9 +33,8 @@ bagimsiz model kopyalari kullanilir.
 - MaxPool(2x2)
 - Conv(64, 3x3, pad 1) + ReLU
 - Flatten: 3136
-- Ortak FC 128 + sigmoid
-- Rakam basligi: ayri FC 10 + sigmoid
-- Harf basligi: ayri FC 26 + sigmoid
+- FC 128 + sigmoid
+- Cikis FC + sigmoid: rakam agi icin 10, harf agi icin 26 cikis
 - Yarim kare hata: E = 0.5 * sum((o - d)^2)
 
 Convolution ve ReLU ayri katman siniflaridir. Forward, backward, convolution
@@ -41,20 +45,19 @@ ornek basina SGD tamamen C++ kodudur.
 
 MNIST ve resmi NIST EMNIST Letters veri setleri egitim icin gereklidir; ham
 IDX dosyalari repository disinda tutulur. Indirme kaynaklari ve dosya yollari
-[`data/SOURCES.md`](data/SOURCES.md) dosyasindadir. Yeni ana yapilandirma
-`config/mnist_emnist_shared_heads.ini` dosyasidir. Conv1, Conv2, Conv3 ve ilk
-dense katman ortaktir; son kisimda rakamlar icin 10 cikisli, harfler icin 26
-cikisli iki ayri dense/sigmoid basligi bulunur.
+[`data/SOURCES.md`](data/SOURCES.md) dosyasindadir. Yapilandirmalar
+`config/digit.ini` (MNIST, 10 sinif) ve `config/letter.ini` (EMNIST Letters,
+26 sinif) dosyalaridir; her biri kendi CNN+FCN agini tanimlar.
 EMNIST goruntulerine gerekli transpoz yonelim duzeltmesi yukleme sirasinda uygulanir.
 Eski yonelim koduyla egitilmis modeller icin cizim arayuzu rakam ve harf
 olasiklarini iki uygun yonelimden otomatik birlestirir; yeni modeller duzeltilmis
 dik harflerle egitilir.
 
-Her iki veri setinin train ve resmi test dosyalari once birlestirilir, sabit seed
-ile karistirilir ve egitim/validation/test olarak %80/%10/%10 ayrilir. Rakam ve
-harf ornekleri ortak feature extractor'u egitir; yalnizca ornegin ait oldugu
-cikis basligina loss ve gradient uygulanir. Sigmoid skorlari bagimsizdir; toplamlari 1 olmak zorunda degildir.
-Loss yalnizca gercek etikete ait baslikta hesaplanir. Her FC backward,
+Her veri setinin (rakam icin MNIST, harf icin EMNIST Letters) train ve resmi
+test dosyalari ayri ayri birlestirilir, sabit seed ile karistirilir ve
+egitim/validation/test olarak %80/%10/%10 ayrilir. Her ag yalnizca kendi
+veri setiyle egitilir. Sigmoid skorlari bagimsizdir; toplamlari 1 olmak zorunda degildir.
+Loss, agin tum cikislari uzerinden hesaplanir. Her FC backward,
 gelen turevi o*(1-o) ile carpar; CNN ilk turev olarak o-d verir.
 FC agirliklari Xavier normal ile, convolution agirliklari He ile baslatilir.
 
@@ -109,50 +112,48 @@ CUDA Toolkit kurulu PowerShell'de:
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_cuda.ps1 -Run
 ```
 
-Arayuzde `GPU ile egit` secili oldugunda ortak convolution govdesi ve ayri 10/26
-cikis basliklari CUDA'da egitilir. Egitim sonunda modelle birlikte
-`handwriting_shared_heads_sigmoid_history.csv` yazilir. Ayrintili aktarim adimlari
+Arayuzde `GPU ile egit` secili oldugunda secili ag CUDA'da egitilir. Egitim sonunda modelle birlikte
+`handwriting_digit_history.csv` ve `handwriting_letter_history.csv` yazilir. Ayrintili aktarim adimlari
 `WINDOWS_CUDA.md` dosyasindadir.
 
 ## Config ve model secimi
 
-Ana egitim config dosyasi:
+Egitim config dosyalari (her ag icin ayri):
 
 ```text
-config/mnist_emnist_shared_heads.ini
+config/digit.ini
+config/letter.ini
 ```
 
-Hizli arayuz/feature-map denemesi icin ikinci bir config vardir:
-
-```text
-config/mnist_emnist_quick.ini
-```
-
-Quick config 5.000 dengeli ornek ve 3 epoch kullanir. Tam config 215.600 ornek
-ve 10 epoch kullanir; nihai dogruluk icin tam, hizli deneme icin quick secilir.
+Hizli arayuz/feature-map denemesi icin `config/digit_quick.ini` ve
+`config/letter_quick.ini` vardir. Quick config her ag icin 2.500 ornek ve 3 epoch
+kullanir. Tam config rakam icin 70.000, harf icin 145.600 ornek ve 10 epoch
+kullanir; nihai dogruluk icin tam, hizli deneme icin quick secilir.
 
 Arayuz bunu otomatik secer; normal kullanimda config secmeniz gerekmez. Config
 alani bos veya yanlissa `Sec...` dugmesine basin, proje klasorundeki `config`
-klasorunu acin ve `mnist_emnist_shared_heads.ini` dosyasini secin.
+klasorunu acin ve `digit.ini` veya `letter.ini` dosyasini secin. Rakam/Harf
+secimi degisince config ve model alanlari o agin yoluna gecer.
 
-Model yolu da otomatik olarak proje kokundeki su dosyayi gosterir:
+Model yollari proje kokundeki su dosyalardir:
 
 ```text
-handwriting_shared_heads_sigmoid.model
+handwriting_digit.model
+handwriting_letter.model
 ```
 
-Egitilmis model depoda hazir gelir ve acilista yuklenir. `Egitimi Baslat`
-ile yeniden egitirseniz model bu yola kaydedilir ve otomatik yuklenir. Daha
-sonraki acilislarda kayitli model otomatik bulunur. Elle yuklemek gerekirse model
+Iki ag da bulunuyorsa acilista yuklenir. `Egitimi Baslat` o an secili agi
+(Rakam veya Harf) config'ine gore egitir, ilgili yola kaydeder ve yukler.
+Tum agi komut satirindan egitmek icin `handwriting_cnn train-all` rakam ve
+sonra harf agini sirayla egitir. Elle yuklemek gerekirse model
 alanina bu yolu yazip `Yukle` dugmesine basin.
 
-Modelin yaninda `handwriting_shared_heads_sigmoid_history.csv` varsa Mac arayuzu dosyayi
+Modelin yaninda `*_history.csv` (ornegin `handwriting_digit_history.csv`) varsa Mac arayuzu dosyayi
 otomatik yukler ve Windows'taki epoch loss grafigini yeniden olusturur.
 
-Model tek egitim islemiyle ortak convolution govdesini ve iki cikis basligini
-ogrenir. `Rakam` secildiginde 10'lu baslik, `Harf` secildiginde 26'li baslik
-kullanilir. Cizim 28x28 girdiye donusturulur ve tahmin sonrasinda ortak feature
-map penceresi otomatik acilir.
+Her ag kendi Conv ve FC katmanlarini ogrenir. `Rakam` secildiginde rakam agi,
+`Harf` secildiginde harf agi kullanilir. Cizim 28x28 girdiye donusturulur ve
+tahmin sonrasinda secili agin feature map penceresi otomatik acilir.
 
 ## Darknet referansi
 
@@ -164,16 +165,15 @@ Yerel kopyadaki lisans Darknet'i public domain olarak tanimliyor.
 ## CPU egitimi ve degerlendirme
 
 Her egitim ornegi icin gradyanlar sifirlanir; forward, backward ve SGD adimi
-sirayla uygulanir. Agirliklar her ornekten sonra guncellenir. Rakam/harf
-basliklarindan yalnizca gercek etikete ait baslik ve ortak katmanlar guncellenir.
+sirayla uygulanir. Agirliklar her ornekten sonra guncellenir. Her ag
+kendi agirliklarini kendi veri setiyle gunceller.
 `cpu_threads` dogrulamadaki paralel degerlendirmeyi ayarlar; `0` otomatik secimdir.
 Test islemi otomatik thread sayisini kullanir.
 
-Depodaki `handwriting_shared_heads_sigmoid.model` ve
-`handwriting_shared_heads_sigmoid_history.csv` 10 epoch'luk tam egitimin
-sonucudur (test dogrulugu %95,61). Model HWCNN03 basligi kullanir; eski Softmax
-(HWCNN01/02) dosyalari reddedilir. Quick ve tam egitim `_sigmoid` dosyalarina
-kaydedilir. Skorlar olasilik degildir. CUDA kaynaklari mevcut degildir ve
+Model dosyalari HWCNN04 basligi kullanir; eski Softmax (HWCNN01/02) ve eski
+ortak govdeli (HWCNN03) dosyalari reddedilir, aglar yeniden egitilmelidir.
+Tam egitim `handwriting_digit.*` ve `handwriting_letter.*`, quick egitim
+`*_quick.*` dosyalarina kaydedilir. Skorlar olasilik degildir. CUDA kaynaklari mevcut degildir ve
 Sigmoid egitimine uyarlanmis bir CUDA backend'i bu surumde yoktur.
 
 Arayuz yuzdeleri secili basliktaki tum sigmoid skorlarinin (10 rakam veya
