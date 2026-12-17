@@ -23,7 +23,7 @@ public:
     Dataset(const Dataset&) = delete;
     Dataset& operator=(const Dataset&) = delete;
 
-    size_t size() const { return sample_count_; }
+    size_t size() const { return sample_count_; }               // veri setindeki örnek sayısını döndürür
     bool empty() const { return sample_count_ == 0; }
     int rows() const { return rows_; }
     int cols() const { return cols_; }
@@ -43,7 +43,7 @@ private:
     int rows_;
     int cols_;
     int classes_;
-    size_t sample_count_;
+    size_t sample_count_;                           // veri setindeki örnek sayısı
     size_t capacity_;
     float* images_;
     int* labels_;

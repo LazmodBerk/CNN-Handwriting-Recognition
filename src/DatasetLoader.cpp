@@ -71,20 +71,20 @@ Dataset::~Dataset() {
     delete[] labels_;
 }
 
-const float* Dataset::image(size_t index) const {
+const float* Dataset::image(size_t index) const {               // veri setindeki belirli bir indeksteki görüntününü başlangıç adresini döndürür
     if (index >= sample_count_) {
         throw out_of_range("Ornek indeksi gecersiz");
     }
     return images_ + index * static_cast<size_t>(rows_ * cols_);
 }
 
-int Dataset::label(size_t index) const {
+int Dataset::label(size_t index) const {                        
     if (index >= sample_count_) {
         throw out_of_range("Etiket indeksi gecersiz");
     }
     return labels_[index];
 }
-
+                                                                // capacity, istenen yeni kapasite; capacity_ ise mevcut kapasite
 void Dataset::reserve(size_t capacity) {
     if (capacity <= capacity_) {
         return;
@@ -102,7 +102,7 @@ void Dataset::reserve(size_t capacity) {
     capacity_ = capacity;
 }
 
-void Dataset::append(const float* image_data, int image_label) {
+void Dataset::append(const float* image_data, int image_label) {                        // veri setine yeni görüntü ve etiketini ekler
     if (!image_data) {
         throw invalid_argument("Dataset resmi null");
     }
@@ -118,7 +118,7 @@ void Dataset::append(const float* image_data, int image_label) {
     ++sample_count_;
 }
 
-void Dataset::append(const Dataset& other) {
+void Dataset::append(const Dataset& other) {                                              // herhangi bir veri setine başka bir veri setini ekler
     if (rows_ != other.rows_ || cols_ != other.cols_ || classes_ != other.classes_) {
         throw invalid_argument("Dataset boyutlari uyusmuyor");
     }
@@ -130,7 +130,7 @@ void Dataset::append(const Dataset& other) {
     sample_count_ += other.sample_count_;
 }
 
-void Dataset::shuffle(uint32_t seed) {
+void Dataset::shuffle(uint32_t seed) {                          // veri setindeki örnekleri rastgele karıştırır
     if (sample_count_ < 2) {
         return;
     }
