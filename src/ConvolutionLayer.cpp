@@ -20,7 +20,7 @@ ConvolutionLayer::ConvolutionLayer(int input_channels, int output_channels,
       input_height_(0), input_width_(0), output_height_(0), output_width_(0),
       weights_(nullptr), biases_(nullptr), weight_gradients_(nullptr),
       bias_gradients_(nullptr), input_cache_(nullptr), output_(nullptr),
-      input_gradient_(nullptr) {
+      input_gradient_(nullptr), padded_input_(nullptr), padded_gradient_(nullptr) {
     if (input_channels <= 0 || output_channels <= 0 || kernel_size <= 0 || stride <= 0) {
         throw invalid_argument("Gecersiz convolution boyutu");
     }
@@ -54,6 +54,10 @@ void ConvolutionLayer::release_runtime_buffers() {
     delete[] input_cache_;
     delete[] output_;
     delete[] input_gradient_;
+    delete[] padded_input_;
+    delete[] padded_gradient_;
+    padded_gradient_ = nullptr;
+    padded_input_ = nullptr;
     input_cache_ = nullptr;
     output_ = nullptr;
     input_gradient_ = nullptr;
@@ -77,90 +81,61 @@ const float* ConvolutionLayer::forward(const float* input, int input_height, int
         input_cache_ = new float[input_count()];
         output_ = new float[output_count()];
         input_gradient_ = new float[input_count()];
+        padded_input_ = new float[padded_count()];
+        padded_gradient_ = new float[padded_count()];
     }
     memcpy(input_cache_, input, sizeof(float) * input_count());
 
-    // Stride=1: satir pointer'lariyla hizli yol. Diger stride'lar: genel yol.
-    if (stride_ == 1) {
-        forward_stride_one();
-    } else {
-        forward_general();
-    }
+    forward_padded();
     return output_;
 }
 
-// Ayni evrisim toplami: bias + sum(input * kernel).
-// Gecerli satir/sutun araliklari padding disindaki degerleri atlar.
-void ConvolutionLayer::forward_stride_one() {
-    const float* input_data = input_cache_;
-    const float* kernel_data = weights_;
-    const float* bias_data = biases_;
-    float* output_data = output_;
-    const int output_plane = output_height_ * output_width_;
-    const int input_plane = input_height_ * input_width_;
-    for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
-        float* output_plane_data = output_data +
-            static_cast<size_t>(output_channel) * output_plane;
-        fill(output_plane_data, output_plane_data + output_plane, bias_data[output_channel]);
-        for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
-            const float* input_plane_data = input_data +
-                static_cast<size_t>(input_channel) * input_plane;
-            for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
-                const int oy_begin = max(0, padding_ - kernel_row);
-                const int oy_end = min(output_height_, input_height_ + padding_ - kernel_row);
-                for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
-                    const int ox_begin = max(0, padding_ - kernel_col);
-                    const int ox_end = min(output_width_, input_width_ + padding_ - kernel_col);
-                    const float weight = kernel_data[kernel_index(
-                        output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_)];
-                    for (int output_row_index = oy_begin; output_row_index < oy_end; output_row_index++) {
-                        const int input_y = output_row_index + kernel_row - padding_;
-                        const float* input_row = input_plane_data +
-                            static_cast<size_t>(input_y) * input_width_ + ox_begin + kernel_col - padding_;
-                        float* output_row = output_plane_data +
-                            static_cast<size_t>(output_row_index) * output_width_ + ox_begin;
-                        const int width = ox_end - ox_begin;
-                        for (int x = 0; x < width; x++) {
-                            output_row[x] += input_row[x] * weight;
-                        }
-                    }
-                }
-            }
+// Defterdeki mantik:
+// 1) Girisin etrafina padding kadar fiziksel sifir eklenir.
+// 2) Kernel, stride kadar kaydirilarak her konumda altta kalan giris degerleri
+//    kernel agirliklariyla carpilip toplanir.
+// 3) Butun giris kanallarindan gelen carpimlar tek toplamda birlesir ve bias
+//    sadece bir kez eklenir.
+// 4) Bu islem her filtre icin tekrarlanarak cikis feature map'leri olusur.
+void ConvolutionLayer::forward_padded() {
+    const int padded_height = input_height_ + 2 * padding_;
+    const int padded_width = input_width_ + 2 * padding_;
+
+    // 1) Sifirlarla dolu padded giris olustur, gercek girisi ortaya kopyala.
+    fill(padded_input_, padded_input_ + padded_count(), 0.0F);
+    for (int channel = 0; channel < input_channels_; channel++) {
+        for (int row = 0; row < input_height_; row++) {
+            const float* source = input_cache_ +
+                chw_index(channel, row, 0, input_height_, input_width_);
+            float* target = padded_input_ +
+                chw_index(channel, row + padding_, padding_, padded_height, padded_width);
+            copy(source, source + input_width_, target);
         }
     }
-}
 
-// Defterdeki kayan pencere: cikis konumu -> giris kanali -> kernel konumu.
-void ConvolutionLayer::forward_general() {
-    const float* input_data = input_cache_;
-    const float* kernel_data = weights_;
-    const float* bias_data = biases_;
-    float* output_data = output_;
-    for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
-        for (int output_row_index = 0; output_row_index < output_height_; output_row_index++) {
-            for (int output_col_index = 0; output_col_index < output_width_; output_col_index++) {
-                float sum = bias_data[output_channel];
-                for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
+    // 2-4) Her filtre icin kernel padded giris uzerinde kaydirilir.
+    for (int filter = 0; filter < output_channels_; filter++) {
+        for (int out_row = 0; out_row < output_height_; out_row++) {
+            for (int out_col = 0; out_col < output_width_; out_col++) {
+                const int top = out_row * stride_;
+                const int left = out_col * stride_;
+                float sum = 0.0F;
+                for (int channel = 0; channel < input_channels_; channel++) {
                     for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
-                        const int input_y = output_row_index * stride_ + kernel_row - padding_;
-                        if (input_y < 0 || input_y >= input_height_) {
-                            continue;
-                        }
                         for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
-                            const int input_x = output_col_index * stride_ + kernel_col - padding_;
-                            if (input_x < 0 || input_x >= input_width_) {
-                                continue;
-                            }
-                            const size_t input_offset = chw_index(input_channel, input_y, input_x, input_height_, input_width_);
-                            const size_t weight_offset = kernel_index(
-                                output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_);
-                            sum += input_data[input_offset] * kernel_data[weight_offset];
+                            const float value = padded_input_[chw_index(
+                                channel, top + kernel_row, left + kernel_col,
+                                padded_height, padded_width)];
+                            const float weight = weights_[kernel_index(
+                                filter, channel, kernel_row, kernel_col,
+                                input_channels_, kernel_size_)];
+                            sum += value * weight;
                         }
                     }
                 }
-                const size_t output_offset = chw_index(
-                    output_channel, output_row_index, output_col_index, output_height_, output_width_);
-                output_data[output_offset] = sum;
+                // Bias butun kanallar toplandiktan sonra yalnizca bir kez eklenir.
+                output_[chw_index(filter, out_row, out_col, output_height_, output_width_)] =
+                    sum + biases_[filter];
             }
         }
     }
@@ -170,111 +145,50 @@ float* ConvolutionLayer::backward(const float* output_gradient) {
     if (!output_gradient || !output_ || !input_cache_) {
         throw logic_error("Convolution backward icin once forward cagrilmali");
     }
-    fill(input_gradient_, input_gradient_ + input_count(), 0.0F);
-    // Giris gradyani sifirlandi; agirlik/bias gradyanlari zero_grad ile sifirlanir.
-    if (stride_ == 1) {
-        backward_stride_one(output_gradient);
-    } else {
-        backward_general(output_gradient);
-    }
+    backward_padded(output_gradient);
     return input_gradient_;
 }
 
-// Hizli yol: db = sum(delta), dK += delta * X, dX += delta * K.
-void ConvolutionLayer::backward_stride_one(const float* output_gradient) {
-    const float* upstream = output_gradient;
-    const float* cached_input = input_cache_;
-    const float* kernel_data = weights_;
-    float* kernel_gradient = weight_gradients_;
-    float* bias_gradient = bias_gradients_;
-    float* input_gradient = input_gradient_;
-    const int output_plane = output_height_ * output_width_;
-    const int input_plane = input_height_ * input_width_;
-    for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
-        const float* upstream_plane = upstream +
-            static_cast<size_t>(output_channel) * output_plane;
-        float bias_sum = 0.0F;
-        for (int i = 0; i < output_plane; i++) {
-            bias_sum += upstream_plane[i];
-        }
-        bias_gradient[output_channel] += bias_sum;
-        for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
-            const float* input_plane_data = cached_input +
-                static_cast<size_t>(input_channel) * input_plane;
-            float* input_gradient_plane = input_gradient +
-                static_cast<size_t>(input_channel) * input_plane;
-            for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
-                const int oy_begin = max(0, padding_ - kernel_row);
-                const int oy_end = min(output_height_, input_height_ + padding_ - kernel_row);
-                for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
-                    const int ox_begin = max(0, padding_ - kernel_col);
-                    const int ox_end = min(output_width_, input_width_ + padding_ - kernel_col);
-                    const size_t weight_offset = kernel_index(
-                        output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_);
-                    const float weight = kernel_data[weight_offset];
-                    float weight_sum = 0.0F;
-                    for (int output_row_index = oy_begin; output_row_index < oy_end; output_row_index++) {
-                        const int input_y = output_row_index + kernel_row - padding_;
-                        const float* upstream_row = upstream_plane +
-                            static_cast<size_t>(output_row_index) * output_width_ + ox_begin;
-                        const float* input_row = input_plane_data +
-                            static_cast<size_t>(input_y) * input_width_ + ox_begin + kernel_col - padding_;
-                        float* input_gradient_row = input_gradient_plane +
-                            static_cast<size_t>(input_y) * input_width_ + ox_begin + kernel_col - padding_;
-                        const int width = ox_end - ox_begin;
-                        for (int x = 0; x < width; x++) {
-                            const float delta = upstream_row[x];
-                            weight_sum += delta * input_row[x];
-                            input_gradient_row[x] += delta * weight;
+// Forward ile ayni padded koordinatlari kullanilir:
+// db += delta, dK += delta * padded_giris, d(padded_giris) += delta * K.
+// Sonunda padding bolgesi atilir, ortadaki kisim giris gradyani olur.
+void ConvolutionLayer::backward_padded(const float* output_gradient) {
+    const int padded_height = input_height_ + 2 * padding_;
+    const int padded_width = input_width_ + 2 * padding_;
+    fill(padded_gradient_, padded_gradient_ + padded_count(), 0.0F);
+
+    for (int filter = 0; filter < output_channels_; filter++) {
+        for (int out_row = 0; out_row < output_height_; out_row++) {
+            for (int out_col = 0; out_col < output_width_; out_col++) {
+                const float delta = output_gradient[chw_index(
+                    filter, out_row, out_col, output_height_, output_width_)];
+                bias_gradients_[filter] += delta;
+                const int top = out_row * stride_;
+                const int left = out_col * stride_;
+                for (int channel = 0; channel < input_channels_; channel++) {
+                    for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
+                        for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
+                            const size_t padded_offset = chw_index(
+                                channel, top + kernel_row, left + kernel_col,
+                                padded_height, padded_width);
+                            const size_t weight_offset = kernel_index(
+                                filter, channel, kernel_row, kernel_col,
+                                input_channels_, kernel_size_);
+                            weight_gradients_[weight_offset] += delta * padded_input_[padded_offset];
+                            padded_gradient_[padded_offset] += delta * weights_[weight_offset];
                         }
                     }
-                    kernel_gradient[weight_offset] += weight_sum;
                 }
             }
         }
     }
-}
 
-// Genel yol: forward'daki ayni indeksleri kullanarak zincir kuralini uygula.
-void ConvolutionLayer::backward_general(const float* output_gradient) {
-    const float* upstream = output_gradient;
-    const float* cached_input = input_cache_;
-    const float* kernel_data = weights_;
-    float* kernel_gradient = weight_gradients_;
-    float* bias_gradient = bias_gradients_;
-    float* input_gradient = input_gradient_;
-    for (int output_channel = 0; output_channel < output_channels_; output_channel++) {
-        for (int output_row_index = 0; output_row_index < output_height_; output_row_index++) {
-            for (int output_col_index = 0; output_col_index < output_width_; output_col_index++) {
-                const size_t output_offset = chw_index(
-                    output_channel, output_row_index, output_col_index, output_height_, output_width_);
-                const float delta = upstream[output_offset];
-                bias_gradient[output_channel] += delta;
-
-                for (int input_channel = 0; input_channel < input_channels_; input_channel++) {
-                    for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
-                        const int input_y = output_row_index * stride_ + kernel_row - padding_;
-                        if (input_y < 0 || input_y >= input_height_) {
-                            continue;
-                        }
-                        for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
-                            const int input_x = output_col_index * stride_ + kernel_col - padding_;
-                            if (input_x < 0 || input_x >= input_width_) {
-                                continue;
-                            }
-                            const size_t input_offset = chw_index(input_channel, input_y, input_x, input_height_, input_width_);
-                            const size_t weight_offset = kernel_index(
-                                output_channel, input_channel, kernel_row, kernel_col, input_channels_, kernel_size_);
-                            kernel_gradient[weight_offset] +=
-                                delta * cached_input[input_offset];
-                            // Bu toplama, tam convolution geri yayilimini (180 derece donuk
-                            // kernel etkisini) forward indekslerinin ters eslemesiyle gerceklestirir.
-                            input_gradient[input_offset] +=
-                                delta * kernel_data[weight_offset];
-                        }
-                    }
-                }
-            }
+    for (int channel = 0; channel < input_channels_; channel++) {
+        for (int row = 0; row < input_height_; row++) {
+            const float* source = padded_gradient_ +
+                chw_index(channel, row + padding_, padding_, padded_height, padded_width);
+            copy(source, source + input_width_,
+                 input_gradient_ + chw_index(channel, row, 0, input_height_, input_width_));
         }
     }
 }

@@ -63,12 +63,15 @@ private:
     float* input_cache_;
     float* output_;
     float* input_gradient_;
+    float* padded_input_;
+    float* padded_gradient_;
 
     void release_runtime_buffers();
-    void forward_stride_one();
-    void forward_general();
-    void backward_stride_one(const float* output_gradient);
-    void backward_general(const float* output_gradient);
+    void forward_padded();
+    int padded_count() const {
+        return input_channels_ * (input_height_ + 2 * padding_) * (input_width_ + 2 * padding_);
+    }
+    void backward_padded(const float* output_gradient);
 };
 
 }  // namespace handwriting
