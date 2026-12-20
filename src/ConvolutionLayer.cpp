@@ -117,7 +117,7 @@ void ConvolutionLayer::forward_padded() {
     for (int filter = 0; filter < output_channels_; filter++) {
         for (int out_row = 0; out_row < output_height_; out_row++) {
             for (int out_col = 0; out_col < output_width_; out_col++) {
-                const int top = out_row * stride_;
+                const int top = out_row * stride_;                                  // top ve left, kernelin padded girisindeki konumunu belirler
                 const int left = out_col * stride_;
                 float sum = 0.0F;
                 for (int channel = 0; channel < input_channels_; channel++) {
@@ -165,6 +165,7 @@ void ConvolutionLayer::backward_padded(const float* output_gradient) {
                 bias_gradients_[filter] += delta;
                 const int top = out_row * stride_;
                 const int left = out_col * stride_;
+                
                 for (int channel = 0; channel < input_channels_; channel++) {
                     for (int kernel_row = 0; kernel_row < kernel_size_; kernel_row++) {
                         for (int kernel_col = 0; kernel_col < kernel_size_; kernel_col++) {
@@ -183,6 +184,7 @@ void ConvolutionLayer::backward_padded(const float* output_gradient) {
         }
     }
 
+    // her bir filtre aynı çıktıya katkıda bulunduğu için filtre döngüsü dışında input kanalları için gradyanları topluyoruz.
     for (int channel = 0; channel < input_channels_; channel++) {
         for (int row = 0; row < input_height_; row++) {
             const float* source = padded_gradient_ +

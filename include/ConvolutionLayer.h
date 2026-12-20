@@ -41,6 +41,8 @@ public:
     const float* weights() const { return weights_; }
     const float* biases() const { return biases_; }
     const float* weight_gradients() const { return weight_gradients_; }
+    // Son forward() sonucu (ReLU oncesi); yalnizca gorsellestirme icin salt-okunur.
+    const float* output() const { return output_; }
 
     void write(ostream& stream) const;
     void read(istream& stream);

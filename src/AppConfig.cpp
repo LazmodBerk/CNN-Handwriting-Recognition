@@ -30,7 +30,7 @@ string resolve_path(const filesystem::path& base, const string& value) {        
     return (path.is_absolute() ? path : base / path).lexically_normal().string();
 }
 
-DatasetSource parse_source(const string& value, const filesystem::path& base) {             // configdeki veri seti bilgilerini parçalar DataSource yapısına atar
+DatasetSource parse_source(const string& value, const filesystem::path& base) {             // train_source=...;....;...; şeklinde olduğundan onları ; işaretine göre ayırır configdeki veri seti bilgilerini parçalar DataSource yapısına atar
     string fields[6];
     int field_count = 0;
     size_t start = 0;

@@ -323,6 +323,8 @@ void CNN::copy_parameters_from(const CNN& other) {
     }
 }
 
+
+// ArgMax işlemi ile en yüksek olasılığa sahip sınıfı döndürür.
 int CNN::predicted_class() const {
     int prediction = 0;
     for (int c = 1; c < architecture_.output_classes; c++) {
@@ -368,6 +370,35 @@ TensorShape CNN::feature_map_shape(int index) const {
         throw out_of_range("Feature map indeksi gecersiz");
     }
     return conv_shapes_[index];
+}
+
+const float* CNN::conv_output(int index) const {
+    if (index < 0 || index >= 3) {
+        throw out_of_range("Convolution cikti indeksi gecersiz");
+    }
+    return convolutions_[index]->output();
+}
+
+const float* CNN::relu_output(int index) const {
+    return feature_maps(index);
+}
+
+const float* CNN::pool_output(int index) const {
+    if (index < 0 || index >= 2) {
+        throw out_of_range("Pooling cikti indeksi gecersiz");
+    }
+    return pools_[index]->output();
+}
+
+TensorShape CNN::conv_output_shape(int index) const {
+    return feature_map_shape(index);
+}
+
+TensorShape CNN::pool_output_shape(int index) const {
+    if (index < 0 || index >= 2) {
+        throw out_of_range("Pooling cikti indeksi gecersiz");
+    }
+    return pool_shapes_[index];
 }
 
 FullyConnectedLayer* CNN::fully_connected(int index) {

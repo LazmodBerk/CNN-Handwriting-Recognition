@@ -51,6 +51,13 @@ public:
     ConvolutionLayer* convolution(int index);
     const float* feature_maps(int index) const;
     TensorShape feature_map_shape(int index) const;
+    // Gorsellestirme icin son forward() ara cikti erisimcileri (salt-okunur).
+    // conv: index 0..2 (ReLU oncesi), relu: 0..2, pool: 0..1.
+    const float* conv_output(int index) const;
+    const float* relu_output(int index) const;
+    const float* pool_output(int index) const;
+    TensorShape conv_output_shape(int index) const;   // relu cikti sekli de aynidir
+    TensorShape pool_output_shape(int index) const;
     FullyConnectedLayer* fully_connected(int index);
     int fully_connected_count() const { return fully_connected_count_; }
 

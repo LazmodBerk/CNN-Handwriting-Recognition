@@ -598,6 +598,18 @@ void test_three_way_split_and_feature_maps() {
         filesystem::file_size(directory / "unit_conv3.bmp") > 54U;
     check(files_exist, "Uc convolution katmani feature map BMP ciktilari");
     filesystem::remove_all(directory);
+
+    // Katman cikti erisimcileri: sekiller ve gosterim normalizasyonu.
+    {
+        const float before = model.relu_output(0)[0];
+        TensorShape conv_shape = model.conv_output_shape(0);
+        unsigned char* gray = FeatureMapExporter::normalize_to_gray(model.conv_output(0), conv_shape);
+        bool in_range_and_stable = model.relu_output(0)[0] == before;
+        delete[] gray;
+        check(in_range_and_stable && model.pool_output_shape(0).channels == conv_shape.channels &&
+              model.conv_output_shape(2).channels == architecture.conv3_filters,
+              "Katman cikti erisimcileri ve 0-255 normalizasyon");
+    }
     delete training;
     delete validation;
     delete test;

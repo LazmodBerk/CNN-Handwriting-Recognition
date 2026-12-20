@@ -83,6 +83,31 @@ void write_grid_bmp(const string& path, const float* maps,
 
 }  // namespace
 
+unsigned char* FeatureMapExporter::normalize_to_gray(const float* maps,
+                                                     const TensorShape& shape) {
+    if (!maps || shape.channels <= 0 || shape.height <= 0 || shape.width <= 0) {
+        throw invalid_argument("Feature map verisi gecersiz");
+    }
+    const int plane = shape.height * shape.width;
+    unsigned char* gray = new unsigned char[shape.elements()];
+    for (int c = 0; c < shape.channels; c++) {
+        const float* map = maps + static_cast<size_t>(c) * plane;
+        unsigned char* out = gray + static_cast<size_t>(c) * plane;
+        float lo = map[0], hi = map[0];
+        for (int p = 1; p < plane; p++) {
+            lo = min(lo, map[p]);
+            hi = max(hi, map[p]);
+        }
+        const float range = hi - lo;
+        for (int p = 0; p < plane; p++) {
+            out[p] = range > 1.0e-12F
+                ? static_cast<unsigned char>(clamp((map[p] - lo) / range, 0.0F, 1.0F) * 255.0F + 0.5F)
+                : 0;
+        }
+    }
+    return gray;
+}
+
 void FeatureMapExporter::export_all(const CNN& model,
                                     const string& output_directory,
                                     const string& prefix) {

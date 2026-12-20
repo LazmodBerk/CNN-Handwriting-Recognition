@@ -16,6 +16,8 @@ public:
     float* backward(const float* output_gradient);
 
     const TensorShape& output_shape() const { return output_shape_; }
+    // Son forward() sonucu; yalnizca gorsellestirme icin salt-okunur.
+    const float* output() const { return output_; }
     int output_count() const { return static_cast<int>(output_shape_.elements()); }
 
 private:

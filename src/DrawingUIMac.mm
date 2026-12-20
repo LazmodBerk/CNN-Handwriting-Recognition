@@ -546,54 +546,196 @@ using handwriting::kCanvasPixels;
 }
 @end
 
+// ---- Feature Map penceresi: 3x3 grid (CONV / RELU / POOL satirlari, katman sutunlari) ----
+// Her panel bir katmanin TUM feature map'lerini kare, esit boyutlu ve ortalanmis karolar
+// olarak cizer. Gosterim normalizasyonu (modelin float ciktisi degismez):
+//  - ReLU / POOL: deger / harita maksimumu, [0,1] araligina kirpilir (negatif yok -> 0 siyah).
+//  - CONV (ReLU oncesi): min-max; negatifler koyu gri, 0 orta gri, pozitifler acik gri olur.
+//    Boylece ReLU'nun negatifleri 0'a cektigi CONV ile RELU arasindaki farktan gorulur.
+static NSImage* FeatureMapGrayImage(const float* map, int width, int height, bool min_max) {
+    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
+                   bitsPerSample:8 samplesPerPixel:1 hasAlpha:NO isPlanar:NO
+                  colorSpaceName:NSCalibratedWhiteColorSpace bytesPerRow:0 bitsPerPixel:8];
+    float maximum = 0.0F;
+    float minimum = 0.0F;
+    if (min_max) {
+        minimum = maximum = map[0];
+        for (int p = 1; p < width * height; p++) {
+            minimum = std::min(minimum, map[p]);
+            maximum = std::max(maximum, map[p]);
+        }
+    } else {
+        for (int p = 0; p < width * height; p++) maximum = std::max(maximum, map[p]);
+    }
+    const float range = maximum - minimum;
+    for (int y = 0; y < height; y++) {
+        unsigned char* row = rep.bitmapData + static_cast<size_t>(y) * rep.bytesPerRow;
+        for (int x = 0; x < width; x++) {
+            const float v = range > 1.0e-12F
+                ? std::min(std::max((map[y * width + x] - minimum) / range, 0.0F), 1.0F) : 0.0F;
+            row[x] = static_cast<unsigned char>(v * 255.0F + 0.5F);
+        }
+    }
+    NSImage* image = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
+    [image addRepresentation:rep];
+    return image;
+}
+
+@interface FeatureGridView : NSView
+- (void)setPanel:(int)slot title:(NSString*)title maps:(const float*)maps
+           shape:(const handwriting::TensorShape&)shape minMax:(BOOL)minMax;
+@end
+
+@implementation FeatureGridView {
+    NSString* _titles[9];
+    NSString* _details[9];
+    NSArray<NSImage*>* _tiles[9];
+    int _rows[9];
+    int _columns[9];
+}
+- (BOOL)isFlipped { return YES; }
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    [self setNeedsDisplay:YES];
+}
+// slot = satir*3 + sutun. Satir/sutun dizilimi: 16 -> 4x4, 32 -> 4x8, 64 -> 8x8.
+- (void)setPanel:(int)slot title:(NSString*)title maps:(const float*)maps
+           shape:(const handwriting::TensorShape&)shape minMax:(BOOL)minMax {
+    int rows = 0, columns = 0;
+    if (shape.channels == 16) { rows = 4; columns = 4; }
+    else if (shape.channels == 32) { rows = 4; columns = 8; }
+    else if (shape.channels == 64) { rows = 8; columns = 8; }
+    else {
+        columns = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(shape.channels)))));
+        rows = (shape.channels + columns - 1) / columns;
+    }
+    NSMutableArray<NSImage*>* tiles = [NSMutableArray arrayWithCapacity:shape.channels];
+    for (int c = 0; c < shape.channels; c++) {
+        [tiles addObject:FeatureMapGrayImage(
+            maps + static_cast<size_t>(c) * shape.height * shape.width, shape.width, shape.height, minMax)];
+    }
+    _titles[slot] = title;
+    _details[slot] = [NSString stringWithFormat:@"%d Feature Maps | %d×%d",
+                      shape.channels, shape.height, shape.width];
+    _tiles[slot] = tiles;
+    _rows[slot] = rows;
+    _columns[slot] = columns;
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    [[NSColor colorWithWhite:0.07 alpha:1] setFill];
+    NSRectFill(self.bounds);
+    NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationNone;   // en yakin komsu
+
+    const CGFloat margin = 16, panelGap = 16, header = 54, padding = 12, tileGap = 2;
+    const CGFloat panelW = (NSWidth(self.bounds) - 2 * margin - 2 * panelGap) / 3.0;
+    const CGFloat panelH = (NSHeight(self.bounds) - 2 * margin - 2 * panelGap) / 3.0;
+
+    NSMutableParagraphStyle* center = [[NSMutableParagraphStyle alloc] init];
+    center.alignment = NSTextAlignmentCenter;
+    NSDictionary* titleAttrs = @{NSFontAttributeName: [NSFont boldSystemFontOfSize:16],
+        NSForegroundColorAttributeName: NSColor.whiteColor, NSParagraphStyleAttributeName: center};
+    NSDictionary* detailAttrs = @{NSFontAttributeName: [NSFont systemFontOfSize:12],
+        NSForegroundColorAttributeName: [NSColor colorWithWhite:0.7 alpha:1],
+        NSParagraphStyleAttributeName: center};
+
+    for (int slot = 0; slot < 9; slot++) {
+        if (!_tiles[slot]) continue;                       // POOL3 yok: bos birakilir
+        const NSRect panel = NSMakeRect(margin + (slot % 3) * (panelW + panelGap),
+                                        margin + (slot / 3) * (panelH + panelGap), panelW, panelH);
+        [[NSColor colorWithWhite:0.12 alpha:1] setFill];
+        NSBezierPath* frame = [NSBezierPath bezierPathWithRoundedRect:panel xRadius:6 yRadius:6];
+        [frame fill];
+        [[NSColor colorWithWhite:0.3 alpha:1] setStroke];
+        [frame stroke];
+        [_titles[slot] drawInRect:NSMakeRect(panel.origin.x, panel.origin.y + 9, panelW, 20)
+                   withAttributes:titleAttrs];
+        [_details[slot] drawInRect:NSMakeRect(panel.origin.x, panel.origin.y + 31, panelW, 16)
+                    withAttributes:detailAttrs];
+
+        const int rows = _rows[slot], columns = _columns[slot];
+        const CGFloat areaW = panelW - 2 * padding, areaH = panelH - header - padding;
+        CGFloat tile = std::floor(std::min((areaW - (columns - 1) * tileGap) / columns,
+                                           (areaH - (rows - 1) * tileGap) / rows));
+        tile = std::max<CGFloat>(tile, 1.0);
+        const CGFloat gridW = columns * tile + (columns - 1) * tileGap;
+        const CGFloat gridH = rows * tile + (rows - 1) * tileGap;
+        const CGFloat originX = std::floor(panel.origin.x + (panelW - gridW) / 2.0);
+        const CGFloat originY = std::floor(panel.origin.y + header + (areaH - gridH) / 2.0);
+        for (NSUInteger c = 0; c < _tiles[slot].count; c++) {
+            const NSRect r = NSMakeRect(originX + (c % columns) * (tile + tileGap),
+                                        originY + (c / columns) * (tile + tileGap), tile, tile);
+            [_tiles[slot][c] drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationCopy
+                               fraction:1.0 respectFlipped:YES
+                                  hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+        }
+    }
+}
+@end
+
 @interface FeatureMapWindowController : NSWindowController
-- (void)showMapsFromDirectory:(NSString*)directory;
+- (void)showLayersFromModel:(const handwriting::CNN&)model modeName:(NSString*)modeName;
 @end
 
 @implementation FeatureMapWindowController {
-    NSImageView* _views[3];
-    NSTextField* _detail;
+    NSScrollView* _scroll;
+    FeatureGridView* _grid;
 }
+static const CGFloat kGridMinWidth = 1080;    // bunun altinda kaydirma cubugu devreye girer
+static const CGFloat kGridMinHeight = 900;
+
 - (instancetype)init {
     NSWindow* window = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(120, 120, 1180, 650)
+        initWithContentRect:NSMakeRect(80, 60, 1280, 920)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                             NSWindowStyleMaskResizable
                     backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
     if (self) {
-        window.title = @"Convolution Katmanı Çıktıları — Seçili Ağın Feature Extractor'ı";
-        NSView* content = window.contentView;
-        NSArray<NSString*>* titles = @[@"CONV1 + RELU", @"CONV2 + RELU", @"CONV3 + RELU"];
-        for (int i = 0; i < 3; i++) {
-            const CGFloat x = 20 + i * 385;
-            NSTextField* title = [NSTextField labelWithString:titles[i]];
-            title.font = [NSFont boldSystemFontOfSize:18];
-            title.alignment = NSTextAlignmentCenter;
-            title.frame = NSMakeRect(x, 600, 365, 28);
-            [content addSubview:title];
-            _views[i] = [[NSImageView alloc] initWithFrame:NSMakeRect(x, 75, 365, 515)];
-            _views[i].imageScaling = NSImageScaleProportionallyUpOrDown;
-            _views[i].wantsLayer = YES;
-            _views[i].layer.backgroundColor = NSColor.blackColor.CGColor;
-            _views[i].layer.borderColor = NSColor.grayColor.CGColor;
-            _views[i].layer.borderWidth = 1.0;
-            [content addSubview:_views[i]];
-        }
-        _detail = [NSTextField labelWithString:
-            @"Her kutucuk bir filtrenin ReLU sonrası aktivasyon haritasıdır. Beyaz bölgeler güçlü aktivasyonu gösterir."];
-        _detail.frame = NSMakeRect(24, 25, 1130, 28);
-        _detail.alignment = NSTextAlignmentCenter;
-        [content addSubview:_detail];
+        window.title = @"Katman Çıktıları — Conv / ReLU / Pool Feature Map'leri";
+        window.minSize = NSMakeSize(520, 420);
+        _scroll = [[NSScrollView alloc] initWithFrame:window.contentView.bounds];
+        _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _scroll.hasVerticalScroller = YES;
+        _scroll.hasHorizontalScroller = YES;
+        _scroll.autohidesScrollers = YES;
+        _scroll.drawsBackground = YES;
+        _scroll.backgroundColor = [NSColor colorWithWhite:0.07 alpha:1];
+        _grid = [[FeatureGridView alloc] initWithFrame:NSMakeRect(0, 0, kGridMinWidth, kGridMinHeight)];
+        _scroll.documentView = _grid;
+        [window.contentView addSubview:_scroll];
+        // Pencere buyudukce izgara gorunen alani doldurur; kucukse minimum boyutta kalir ve kayar.
+        _scroll.contentView.postsFrameChangedNotifications = YES;
+        __weak FeatureMapWindowController* weakSelf = self;
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSViewFrameDidChangeNotification object:_scroll.contentView
+                         queue:nil usingBlock:^(NSNotification*) { [weakSelf fitGrid]; }];
+        [self fitGrid];
     }
     return self;
 }
-- (void)showMapsFromDirectory:(NSString*)directory {
-    for (int i = 0; i < 3; i++) {
-        NSString* filename = [NSString stringWithFormat:@"last_prediction_conv%d.bmp", i + 1];
-        NSString* path = [directory stringByAppendingPathComponent:filename];
-        _views[i].image = [[NSImage alloc] initWithContentsOfFile:path];
+- (void)fitGrid {
+    const NSSize visible = _scroll.contentView.bounds.size;
+    [_grid setFrameSize:NSMakeSize(std::max(visible.width, kGridMinWidth),
+                                   std::max(visible.height, kGridMinHeight))];
+}
+- (void)showLayersFromModel:(const handwriting::CNN&)model modeName:(NSString*)modeName {
+    for (int stage = 0; stage < 3; stage++) {
+        NSString* index = [NSString stringWithFormat:@"%d", stage + 1];
+        const handwriting::TensorShape shape = model.conv_output_shape(stage);
+        [_grid setPanel:stage title:[@"CONV" stringByAppendingString:index]
+                   maps:model.conv_output(stage) shape:shape minMax:YES];
+        [_grid setPanel:3 + stage title:[@"RELU" stringByAppendingString:index]
+                   maps:model.relu_output(stage) shape:shape minMax:NO];
+        if (stage < 2) {
+            [_grid setPanel:6 + stage title:[@"POOL" stringByAppendingString:index]
+                       maps:model.pool_output(stage) shape:model.pool_output_shape(stage) minMax:NO];
+        }
     }
+    self.window.title = [NSString stringWithFormat:
+        @"Katman Çıktıları (%@) — Conv / ReLU / Pool Feature Map'leri", modeName];
+    [self fitGrid];
     [self showWindow:nil];
     [self.window makeKeyAndOrderFront:nil];
 }
@@ -1151,7 +1293,8 @@ struct MacTrainingContext {
     const int mode = [self mode];
     const string directory = handwriting::project_file(mode == 0 ? "feature_maps/digit" : "feature_maps/letter");
     handwriting::FeatureMapExporter::export_all(*_models[mode], directory, "last_prediction");
-    [_featureWindow showMapsFromDirectory:handwriting::ns_string(directory)];
+    [_featureWindow showLayersFromModel:*_models[mode]
+                               modeName:(mode == 0 ? @"Rakam" : @"Harf")];
     [self appendLog:[@"Feature map penceresi açıldı: "
                         stringByAppendingString:handwriting::ns_string(directory)]];
 }
